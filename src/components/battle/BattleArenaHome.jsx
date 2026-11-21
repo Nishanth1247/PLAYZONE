@@ -68,6 +68,21 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
   });
   const [customSquadSize, setCustomSquadSize] = useState('');
 
+  // 3. Independent Starting Purse Configuration
+  const [purseMode, setPurseMode] = useState('equal'); // 'equal' | 'custom'
+  const [startingPurse, setStartingPurse] = useState(() => {
+    try {
+      const saved = localStorage.getItem('bidbattle_battle_setup_config');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const p = Number(parsed.startingPurse);
+        if (p > 0) return p;
+      }
+    } catch (e) {}
+    return 100;
+  });
+  const [configuredTeams, setConfiguredTeams] = useState([]);
+
   // Persist battle setup configuration on change
   useEffect(() => {
     try {
@@ -82,11 +97,6 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
       }));
     } catch (e) {}
   }, [squadSize, startingPurse, teamCount]);
-
-  // 3. Independent Starting Purse Configuration
-  const [purseMode, setPurseMode] = useState('equal'); // 'equal' | 'custom'
-  const [startingPurse, setStartingPurse] = useState(100);
-  const [configuredTeams, setConfiguredTeams] = useState([]);
 
   // 4. Tournament Pool & Presets
   const [selectedPresetId, setSelectedPresetId] = useState(AUCTION_PRESETS[0].id);
