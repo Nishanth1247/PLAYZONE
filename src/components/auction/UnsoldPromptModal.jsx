@@ -4,9 +4,20 @@ import { Archive, ArrowRight, RotateCcw } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { formatCurrency } from '../common/CurrencyDisplay';
 
-export const UnsoldPromptModal = ({ unsoldData, currency, onNext, onReAuctionNow }) => {
-  if (!unsoldData) return null;
-  const { item } = unsoldData;
+export const UnsoldPromptModal = ({
+  unsoldData,
+  promptData,
+  currency,
+  onNext,
+  onReAuction,
+  onReAuctionNow,
+}) => {
+  const data = unsoldData || promptData;
+  if (!data) return null;
+  const item = data.item || data;
+  if (!item) return null;
+
+  const handleReAuction = onReAuctionNow || onReAuction;
   const [countdown, setCountdown] = useState(4);
 
   useEffect(() => {
@@ -14,7 +25,7 @@ export const UnsoldPromptModal = ({ unsoldData, currency, onNext, onReAuctionNow
       setCountdown((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          onNext();
+          onNext?.();
           return 0;
         }
         return prev - 1;
@@ -57,7 +68,7 @@ export const UnsoldPromptModal = ({ unsoldData, currency, onNext, onReAuctionNow
           <Button
             variant="secondary"
             size="md"
-            onClick={onReAuctionNow}
+            onClick={handleReAuction}
             className="flex-1"
           >
             <RotateCcw className="w-3.5 h-3.5 text-brand-cyan" />

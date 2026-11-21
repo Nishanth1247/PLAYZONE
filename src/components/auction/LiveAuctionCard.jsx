@@ -43,6 +43,7 @@ export const LiveAuctionCard = ({
   currency = { symbol: '₹' },
   confirmSold,
   markUnsold,
+  advanceToNextItem,
 }) => {
   const [justOutbid, setJustOutbid] = useState(false);
   const prevBidRef = useRef(currentBid);
@@ -312,25 +313,43 @@ export const LiveAuctionCard = ({
       {/* SECTION C: HOST HAMMER ACTION CONTROLS */}
       {confirmSold && markUnsold && (
         <div className="grid grid-cols-2 gap-2.5 z-10 mt-1">
-          <Button
-            variant="primary"
-            size="lg"
-            disabled={!highestBidder}
-            onClick={confirmSold}
-            className="font-heading text-sm font-black py-2.5 flex items-center justify-center gap-1.5 shadow-md"
-          >
-            <Gavel className="w-4 h-4 fill-current" />
-            <span>SOLD!</span>
-          </Button>
+          {cardState === 'unsold' ? (
+            <div className="py-2.5 px-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 font-heading text-xs font-black flex items-center justify-center gap-1.5 uppercase tracking-wider">
+              <XCircle className="w-4 h-4 text-amber-400" />
+              <span>UNSOLD</span>
+            </div>
+          ) : (
+            <Button
+              variant="primary"
+              size="lg"
+              disabled={!highestBidder}
+              onClick={confirmSold}
+              className="font-heading text-sm font-black py-2.5 flex items-center justify-center gap-1.5 shadow-md"
+            >
+              <Gavel className="w-4 h-4 fill-current" />
+              <span>SOLD!</span>
+            </Button>
+          )}
 
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={markUnsold}
-            className="font-heading text-xs font-bold py-2.5 bg-[#2C394C] hover:bg-[#39465A] border border-[#39465A] text-[#F5F3EE]"
-          >
-            <span>MARK UNSOLD</span>
-          </Button>
+          {cardState === 'unsold' ? (
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={advanceToNextItem || markUnsold}
+              className="font-heading text-xs font-black py-2.5 bg-amber-500 hover:bg-amber-400 text-black border-amber-400 shadow-lg shadow-amber-500/20 uppercase tracking-wider"
+            >
+              <span>NEXT LOT →</span>
+            </Button>
+          ) : (
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={markUnsold}
+              className="font-heading text-xs font-bold py-2.5 bg-[#2C394C] hover:bg-[#39465A] border border-[#39465A] text-[#F5F3EE]"
+            >
+              <span>MARK UNSOLD</span>
+            </Button>
+          )}
         </div>
       )}
 

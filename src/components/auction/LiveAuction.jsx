@@ -454,6 +454,7 @@ export const LiveAuction = () => {
             currency={currency}
             confirmSold={confirmSold}
             markUnsold={markUnsold}
+            advanceToNextItem={advanceToNextItem}
           />
         </div>
 
@@ -620,7 +621,7 @@ export const LiveAuction = () => {
                 title="Mandatory Settlement: Award lot to active bidder at original base price"
               >
                 <AlertTriangle className="w-3 h-3 text-[#D97858]" />
-                <span>Settle Lot @ Base Price ({formatCurrency(currentItem.basePrice, currency)})</span>
+                <span>Settle Lot @ Base Price ({formatCurrency(currentItem?.basePrice, currency)})</span>
               </button>
             ) : (
               <button
@@ -672,9 +673,17 @@ export const LiveAuction = () => {
 
       {/* 4. Unsold Prompt Modal */}
       <UnsoldPromptModal
+        unsoldData={unsoldPrompt}
         promptData={unsoldPrompt}
         currency={currency}
-        onReAuction={() => reAuctionItem(currentItem.id)}
+        onReAuction={() => {
+          const targetId = unsoldPrompt?.item?.id || currentItem?.id;
+          if (targetId) reAuctionItem(targetId);
+        }}
+        onReAuctionNow={() => {
+          const targetId = unsoldPrompt?.item?.id || currentItem?.id;
+          if (targetId) reAuctionItem(targetId);
+        }}
         onNext={advanceToNextItem}
       />
 

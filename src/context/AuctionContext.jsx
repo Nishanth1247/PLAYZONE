@@ -1104,7 +1104,15 @@ export const AuctionProvider = ({ children }) => {
     if (!curAuction || curAuction.status !== 'in_progress') return;
 
     const currentItem = curAuction.items?.[curAuction.currentItemIndex];
-    if (!currentItem || currentItem.status !== 'pending') return;
+    if (!currentItem) return;
+
+    // If current lot is already marked unsold, treat this click as advancing to next lot
+    if (currentItem.status === 'unsold') {
+      advanceToNextItem();
+      return;
+    }
+
+    if (currentItem.status !== 'pending') return;
 
     // Check if at least one valid bid has been placed on this lot
     const hasBids = Boolean(curAuction.highestBidder) || (curAuction.bidHistory && curAuction.bidHistory.length > 0);
@@ -1226,11 +1234,12 @@ export const AuctionProvider = ({ children }) => {
     }
 
     if (nextIdx >= auction.items.length) {
-      const pendingItems = auction.items.filter((i) => i.status === 'pending');
-      if (pendingItems.length === 0) {
+      const firstPendingIdx = auction.items.findIndex((i) => i.status === 'pending');
+      if (firstPendingIdx === -1) {
         finishAuction();
         return;
       }
+      nextIdx = firstPendingIdx;
     }
 
     const nextItem = auction.items[nextIdx];
@@ -1266,6 +1275,10 @@ export const AuctionProvider = ({ children }) => {
   // 9. Re-Auction a specific unsold item
   const reAuctionItem = (itemId) => {
     if (!auction) return;
+
+    setUnsoldPrompt(null);
+    setSaleCelebration(null);
+    setSpecialSettlementDialog(null);
 
     const itemIdx = auction.items.findIndex((i) => i.id === itemId);
     if (itemIdx === -1) return;
