@@ -57,7 +57,7 @@ export const ImportConfigForm = ({
   const [minSquadSize, setMinSquadSize] = useState(defaults.minSquadSize);
   const [maxSquadSize, setMaxSquadSize] = useState(defaults.maxSquadSize);
   const [bestItemsCount, setBestItemsCount] = useState(defaults.bestItemsCount);
-  const [battleSquadSize, setBattleSquadSize] = useState(defaults.minSquadSize || 3);
+  const [battleSquadSize, setBattleSquadSize] = useState(defaults.playersPerTeam || defaults.squadSize || defaults.minSquadSize || 3);
 
   // Auction Settings
   const [defaultBasePrice, setDefaultBasePrice] = useState(defaults.defaultBasePrice);

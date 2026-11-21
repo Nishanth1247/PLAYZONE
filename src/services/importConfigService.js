@@ -31,7 +31,7 @@ export function matchFixedTeam(rawIdOrName) {
 /**
  * Extracts normalized defaults from an imported tournament JSON object.
  */
-export function extractImportTournamentDefaults(rawParsed, arenaType = 'auction') {
+export function extractImportTournamentDefaults(rawParsed, arenaType = 'auction', userContext = {}) {
   if (!rawParsed) return null;
 
   const tInfo = rawParsed.tournament || rawParsed;
@@ -126,13 +126,30 @@ export function extractImportTournamentDefaults(rawParsed, arenaType = 'auction'
     : 'equal';
 
   // 4. Squad Configuration
-  const parsedMaxSquad = Number(rawSettings.maxSquadSize || rawScoring.bestItemsCount || 8);
+  const explicitSquad = Number(
+    rawSettings.playersPerTeam ||
+    rawSettings.squadSize ||
+    rawParsed.playersPerTeam ||
+    rawParsed.squadSize ||
+    tInfo.playersPerTeam ||
+    tInfo.squadSize ||
+    userContext.playersPerTeam ||
+    userContext.squadSize ||
+    0
+  );
+
+  const parsedMaxSquad = explicitSquad > 0
+    ? explicitSquad
+    : Number(rawSettings.maxSquadSize || rawScoring.bestItemsCount || 8);
   const maxSquadSize = parsedMaxSquad > 0 ? parsedMaxSquad : 8;
 
-  const parsedMinSquad = Number(rawSettings.minSquadSize || (arenaType === 'battle' ? 3 : 4));
+  const parsedMinSquad = explicitSquad > 0
+    ? explicitSquad
+    : Number(rawSettings.minSquadSize || (arenaType === 'battle' ? 3 : 4));
   const minSquadSize = parsedMinSquad > 0 ? Math.min(parsedMinSquad, maxSquadSize) : Math.min(4, maxSquadSize);
 
   const bestItemsCount = Number(rawScoring.bestItemsCount || Math.min(maxSquadSize, 8)) || Math.min(maxSquadSize, 8);
+  const finalSquadVal = explicitSquad > 0 ? explicitSquad : (arenaType === 'battle' ? minSquadSize : maxSquadSize);
 
   // 5. Auction Settings
   const defaultBasePrice = Number(rawSettings.defaultBasePrice || 1.0) || 1.0;
@@ -153,13 +170,15 @@ export function extractImportTournamentDefaults(rawParsed, arenaType = 'auction'
     entriesCount: rawEntries.length,
     rawEntries,
     // Detected defaults
-    teamCount: detectedTeamCount,
+    teamCount: Number(userContext.teamCount) >= 2 ? Number(userContext.teamCount) : detectedTeamCount,
     selectedTeamIds: detectedSelectedIds,
     purseMode,
     defaultPurse,
     individualMap,
     minSquadSize,
     maxSquadSize,
+    squadSize: finalSquadVal,
+    playersPerTeam: finalSquadVal,
     bestItemsCount,
     defaultBasePrice,
     countdownDuration,
@@ -197,8 +216,8 @@ export function validateImportTournamentConfig({
   }
 
   // Team count
-  if (![2, 3, 4].includes(Number(teamCount))) {
-    errors.push('Participating team count must be 2, 3, or 4 teams.');
+  if (isNaN(Number(teamCount)) || Number(teamCount) < 2) {
+    errors.push('Participating team count must be at least 2 teams.');
   }
 
   // Franchise selection
@@ -233,7 +252,7 @@ export function validateImportTournamentConfig({
       const requiredFighters = Number(teamCount) * sSize;
       if (entriesCount < requiredFighters) {
         errors.push(
-          `Insufficient entries: Roster has ${entriesCount} fighters, but ${teamCount} teams × ${sSize} squad requires at least ${requiredFighters} fighters.`
+          `Only ${entriesCount} valid players imported. You need at least ${requiredFighters} players for ${teamCount} teams with ${sSize} players per team.`
         );
       }
     }
@@ -385,7 +404,8 @@ export function buildRuntimeTournamentConfig({
   });
 
   // 4. Squad & Rules
-  const maxSquadSize = Number(userConfig.maxSquadSize || userConfig.squadSize || 8);
+  const targetSquad = Number(userConfig.squadSize || userConfig.playersPerTeam || userConfig.maxSquadSize || 8);
+  const maxSquadSize = targetSquad > 0 ? targetSquad : 8;
   const minSquadSize = Number(userConfig.minSquadSize || (arenaType === 'battle' ? maxSquadSize : 4));
   const bestItemsCount = Number(userConfig.bestItemsCount || Math.min(maxSquadSize, 8));
   const countdownDuration = Number(userConfig.countdownDuration || 20);
@@ -405,6 +425,8 @@ export function buildRuntimeTournamentConfig({
     createdAt: new Date().toISOString(),
     scoreLabel: metricName,
     bestItemsCount,
+    squadSize: targetSquad,
+    playersPerTeam: targetSquad,
     currency: {
       symbol: '₹',
       name: 'INR',
@@ -416,6 +438,8 @@ export function buildRuntimeTournamentConfig({
       customIncrements: [0.5, 1.0, 2.0, 5.0, 10.0],
       minSquadSize,
       maxSquadSize,
+      squadSize: targetSquad,
+      playersPerTeam: targetSquad,
       countdownDuration,
       soundEffects: true,
       autoNext: false,

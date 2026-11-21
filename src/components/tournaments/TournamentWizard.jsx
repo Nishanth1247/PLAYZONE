@@ -298,6 +298,7 @@ export const TournamentWizard = ({ onCancel, onCreated }) => {
       battleConfig: gameModes.includes('battle')
         ? {
             squadSize: Number(battleSquadSize) || 3,
+            playersPerTeam: Number(battleSquadSize) || 3,
             startingPurse: Number(battlePurse) || 100,
             scheduleType: competitionFormat,
             scoringSystem: `${pointsWin}_${pointsDraw}_${pointsLoss}`,

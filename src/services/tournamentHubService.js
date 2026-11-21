@@ -63,6 +63,7 @@ export const DEFAULT_TOURNAMENTS = [
     },
     battleConfig: {
       squadSize: 3,
+      playersPerTeam: 3,
       startingPurse: 100,
       scheduleType: 'round_robin',
       scoringSystem: '3_1_0',
@@ -119,6 +120,7 @@ export const DEFAULT_TOURNAMENTS = [
     },
     battleConfig: {
       squadSize: 3,
+      playersPerTeam: 3,
       startingPurse: 100,
       scheduleType: 'round_robin',
       scoringSystem: '3_1_0',

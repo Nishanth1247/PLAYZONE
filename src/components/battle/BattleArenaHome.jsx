@@ -54,9 +54,34 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
     }
   }, [selectedTeamIds]);
 
-  // 2. Squad Size Configuration
-  const [squadSize, setSquadSize] = useState(3);
+  // 2. Squad Size Configuration (Authoritative playersPerTeam)
+  const [squadSize, setSquadSize] = useState(() => {
+    try {
+      const saved = localStorage.getItem('bidbattle_battle_setup_config');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const s = Number(parsed.playersPerTeam ?? parsed.squadSize);
+        if (s >= 2 && s <= 15) return s;
+      }
+    } catch (e) {}
+    return 3;
+  });
   const [customSquadSize, setCustomSquadSize] = useState('');
+
+  // Persist battle setup configuration on change
+  useEffect(() => {
+    try {
+      const current = localStorage.getItem('bidbattle_battle_setup_config');
+      const parsed = current ? JSON.parse(current) : {};
+      localStorage.setItem('bidbattle_battle_setup_config', JSON.stringify({
+        ...parsed,
+        squadSize,
+        playersPerTeam: squadSize,
+        startingPurse,
+        teamCount,
+      }));
+    } catch (e) {}
+  }, [squadSize, startingPurse, teamCount]);
 
   // 3. Independent Starting Purse Configuration
   const [purseMode, setPurseMode] = useState('equal'); // 'equal' | 'custom'
@@ -81,11 +106,20 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
 
   // Selected preset
   const selectedPreset = AUCTION_PRESETS.find((p) => p.id === selectedPresetId) || AUCTION_PRESETS[0];
-  const activePool = importedTournament?.items || customFileItems || selectedPreset.items;
+  const activePool = useMemo(() => {
+    if (customFileItems && Array.isArray(customFileItems) && customFileItems.length > 0) {
+      return customFileItems;
+    }
+    if (importedTournament?.items && Array.isArray(importedTournament.items) && importedTournament.items.length > 0) {
+      return importedTournament.items;
+    }
+    return selectedPreset.items;
+  }, [customFileItems, importedTournament, selectedPreset]);
 
   // Pool capacity validation
   const requiredPoolLots = teamCount * squadSize;
   const isPoolSufficient = activePool.length >= requiredPoolLots;
+  const reserveLotsCount = Math.max(0, activePool.length - requiredPoolLots);
 
   // Estimated matches calculation for round-robin
   const estimatedMatches = useMemo(() => {
@@ -116,8 +150,9 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
       teamCount,
       selectedTeams: finalTeamsToLaunch,
       squadSize,
+      playersPerTeam: squadSize,
       startingPurse: Number(startingPurse) || 100,
-      customItems: importedTournament?.items || customFileItems,
+      customItems: (activePool !== selectedPreset.items) ? activePool : null,
       customTournament: importedTournament,
     });
 
@@ -226,22 +261,28 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
                 />
               </div>
 
-              <div className="p-3 rounded-xl bg-[#293D5C] border border-[#394C69] text-xs mt-3 space-y-1">
+              <div className="p-3.5 rounded-xl bg-[#293D5C] border border-[#394C69] text-xs mt-3 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[#B7C3D4]">Total Fighters Needed:</span>
-                  <span className="font-mono font-bold text-[#F0F3F8]">{requiredPoolLots} ({teamCount} × {squadSize})</span>
+                  <span className="font-mono font-bold text-[#F0F3F8]">{requiredPoolLots} ({teamCount} Teams × {squadSize} Players)</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[#B7C3D4]">Fighter Pool Lots:</span>
                   <span className={`font-mono font-bold ${isPoolSufficient ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {activePool.length} Lots
+                    {activePool.length} Lots Available
                   </span>
                 </div>
-                {!isPoolSufficient && (
-                  <p className="text-[11px] text-rose-300 font-bold pt-1">
-                    ⚠️ Pool requires at least {requiredPoolLots} fighters!
-                  </p>
-                )}
+                <div className="pt-1 border-t border-[#394C69]/60 text-[11px] font-mono">
+                  {isPoolSufficient ? (
+                    <span className="text-emerald-300">
+                      ✓ Allocation: {requiredPoolLots} to squads ({squadSize} each), {reserveLotsCount} in reserve pool.
+                    </span>
+                  ) : (
+                    <span className="text-rose-300 font-bold">
+                      ⚠️ Pool requires at least {requiredPoolLots} fighters for {teamCount} teams of {squadSize}! (Deficit: {requiredPoolLots - activePool.length})
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -283,6 +324,34 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
                 4. Select Fighter Pool
               </label>
 
+              {/* Custom Roster Card if active */}
+              {(customFileItems || importedTournament) && (
+                <div className="p-3.5 rounded-2xl bg-[#293D5C] border border-[#6198E8] shadow-sm flex items-center justify-between gap-3 mb-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-heading font-bold text-xs text-[#F0F3F8] truncate">
+                        {customTournamentName || 'Custom Imported Roster'}
+                      </span>
+                      <Badge variant="cyan" className="text-[9px]">ACTIVE IMPORT</Badge>
+                    </div>
+                    <span className="text-[10px] text-[#B7C3D4] font-mono block mt-0.5">
+                      {activePool.length} Fighters Loaded • Requires {requiredPoolLots} ({teamCount} × {squadSize})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomFileItems(null);
+                      setImportedTournament(null);
+                      setCustomTournamentName('');
+                    }}
+                    className="text-[11px] font-heading text-rose-300 hover:text-rose-200 underline flex-shrink-0"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+
               {/* Preset Cards Selector */}
               <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                 {AUCTION_PRESETS.map((preset) => {
@@ -319,14 +388,14 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
                 })}
               </div>
 
-              {/* Custom JSON Import Action */}
+              {/* Custom JSON/CSV/TXT Import Action */}
               <button
                 type="button"
                 onClick={() => setIsImportModalOpen(true)}
                 className="w-full py-2.5 rounded-xl border border-dashed border-[#6198E8]/40 hover:border-[#6198E8] text-[#6198E8] text-xs font-heading font-bold flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Upload Custom JSON / TXT Roster</span>
+                <span>Upload Custom JSON / CSV / TXT Roster</span>
               </button>
             </div>
 
@@ -337,8 +406,8 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
               </span>
               <div className="grid grid-cols-2 gap-2 text-xs text-[#B7C3D4] font-mono">
                 <div>• Contenders: <strong className="text-[#F0F3F8]">{teamCount} Teams</strong></div>
-                <div>• Squad Target: <strong className="text-[#F0F3F8]">{squadSize} Lots</strong></div>
-                <div>• Est. Matches: <strong className="text-[#6198E8]">~{estimatedMatches} Bouts</strong></div>
+                <div>• Squad Target: <strong className="text-[#F0F3F8]">{squadSize} Fighters/Team</strong></div>
+                <div>• Total Allocation: <strong className="text-emerald-400">{requiredPoolLots} Lots</strong></div>
                 <div>• Team Purse: <strong className="text-[#C5A46D]">₹{startingPurse} Cr</strong></div>
               </div>
 
@@ -370,12 +439,33 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
       <BattleImportModal
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
-        onImportSuccess={(customItems, name, parsedTournament) => {
-          setCustomFileItems(customItems);
-          setCustomTournamentName(name || 'Custom Roster');
-          setImportedTournament(parsedTournament || null);
+        teamCount={teamCount}
+        squadSize={squadSize}
+        playersPerTeam={squadSize}
+        onImportSuccess={(data) => {
+          let items = [];
+          let name = 'Custom Roster';
+          let tournament = null;
+
+          if (Array.isArray(data)) {
+            items = data;
+          } else if (data && typeof data === 'object') {
+            items = data.items || data.tournament?.items || [];
+            name = data.name || data.tournament?.name || 'Custom Roster';
+            tournament = data.tournament || null;
+            if (data.playersPerTeam || data.squadSize) {
+              const importedSquad = Number(data.playersPerTeam || data.squadSize);
+              if (importedSquad >= 2 && importedSquad <= 15) {
+                setSquadSize(importedSquad);
+              }
+            }
+          }
+
+          setCustomFileItems(items);
+          setCustomTournamentName(name);
+          setImportedTournament(tournament);
           setIsImportModalOpen(false);
-          toast.success(`Imported ${customItems.length} custom fighters!`);
+          toast.success(`Imported ${items.length} custom fighters! Ready for allocation (${teamCount} teams × ${squadSize} players).`);
         }}
       />
     </div>

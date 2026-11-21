@@ -324,18 +324,20 @@ export const BattleArenaProvider = ({ children }) => {
     teamCount = 4,
     selectedTeams = null,
     squadSize = 3,
+    playersPerTeam,
     startingPurse = 100,
     countdownDuration = 20,
     customItems = null,
     customTournament = null,
   }) => {
+    const finalSquadSize = Number(playersPerTeam ?? squadSize ?? 3);
     const selectedPreset = preset || AUCTION_PRESETS[0];
     const pool = customItems && customItems.length > 0 ? customItems : selectedPreset.items;
 
     // Validate pool size
-    const requiredPoolSize = teamCount * squadSize;
+    const requiredPoolSize = teamCount * finalSquadSize;
     if (pool.length < requiredPoolSize) {
-      toast.error(`Auction pool has only ${pool.length} items. Need at least ${requiredPoolSize} lots for ${teamCount} teams of ${squadSize}!`);
+      toast.error(`Auction pool has only ${pool.length} items. Need at least ${requiredPoolSize} lots for ${teamCount} teams of ${finalSquadSize}!`);
       return false;
     }
 
@@ -377,8 +379,8 @@ export const BattleArenaProvider = ({ children }) => {
     }));
 
     // Generate schedule
-    const schedule = generateBattleSchedule(activeTeams, squadSize);
-    const scheduleValidation = validateSchedule(schedule, activeTeams, squadSize);
+    const schedule = generateBattleSchedule(activeTeams, finalSquadSize);
+    const scheduleValidation = validateSchedule(schedule, activeTeams, finalSquadSize);
 
     if (!scheduleValidation.valid) {
       toast.error('Could not generate an equal battle schedule for the chosen squad size.');
@@ -390,7 +392,8 @@ export const BattleArenaProvider = ({ children }) => {
     setBattleState({
       phase: 'auction',
       teamCount,
-      squadSize,
+      squadSize: finalSquadSize,
+      playersPerTeam: finalSquadSize,
       startingPurse,
       countdownDuration: finalCountdown,
       tournamentName: customTournament?.name || selectedPreset.name || 'Battle Arena Clash',
@@ -425,7 +428,7 @@ export const BattleArenaProvider = ({ children }) => {
     });
 
     soundService.playBid();
-    toast.success(`⚔️ Battle Arena Initialized: ${teamCount} Teams • Squad Size ${squadSize}!`);
+    toast.success(`⚔️ Battle Arena Initialized: ${teamCount} Teams • Squad Size ${finalSquadSize}!`);
     return true;
   };
 
@@ -443,7 +446,7 @@ export const BattleArenaProvider = ({ children }) => {
       return true;
     }
 
-    const squadSize = Number(tournament.battleConfig?.squadSize) || 3;
+    const squadSize = Number(tournament.battleConfig?.playersPerTeam ?? tournament.battleConfig?.squadSize) || 3;
     const startingPurse = Number(tournament.battleConfig?.startingPurse) || 100;
     const preset = AUCTION_PRESETS[0];
 
@@ -456,6 +459,7 @@ export const BattleArenaProvider = ({ children }) => {
       teamCount: teamsToUse.length,
       selectedTeams: teamsToUse,
       squadSize,
+      playersPerTeam: squadSize,
       startingPurse,
       countdownDuration: 20,
       customTournament: {
@@ -972,19 +976,32 @@ export const BattleArenaProvider = ({ children }) => {
   // 11. Full Reset
   const resetBattleTournament = () => {
     saveBattleState(null);
+    let defaultSquad = 3;
+    let defaultPurse = 100;
+    try {
+      const savedConfig = localStorage.getItem('bidbattle_battle_setup_config');
+      if (savedConfig) {
+        const parsed = JSON.parse(savedConfig);
+        const s = Number(parsed.playersPerTeam ?? parsed.squadSize);
+        if (s >= 2 && s <= 15) defaultSquad = s;
+        if (Number(parsed.startingPurse) > 0) defaultPurse = Number(parsed.startingPurse);
+      }
+    } catch (e) {}
+
     setBattleState({
       phase: 'setup',
       teamCount: 4,
-      squadSize: 3,
-      startingPurse: 100,
+      squadSize: defaultSquad,
+      playersPerTeam: defaultSquad,
+      startingPurse: defaultPurse,
       tournamentName: 'Tamil Hero Battle Clash',
       themeColor: '#9147FF',
       teams: (franchiseService.getActiveFranchises().slice(0, 4).length >= 2 
         ? franchiseService.getActiveFranchises().slice(0, 4) 
         : FIXED_TEAMS).map((t) => ({
         ...t,
-        initialPurse: 100,
-        purse: 100,
+        initialPurse: defaultPurse,
+        purse: defaultPurse,
         squad: [],
       })),
       auction: {
