@@ -1479,6 +1479,12 @@ BEGIN
     IF v_member_count < 2 THEN
       RAISE EXCEPTION 'At least 2 participants are required to start the game';
     END IF;
+    IF EXISTS (
+      SELECT 1 FROM public.room_members
+      WHERE room_id = p_room_id AND is_ready IS NOT TRUE
+    ) THEN
+      RAISE EXCEPTION 'All participants, including the host, must be marked ready before starting the game';
+    END IF;
     UPDATE public.rooms SET status = 'in_progress', updated_at = now() WHERE id = p_room_id;
     INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
     VALUES (p_room_id, v_host_member.id, 'game_started', jsonb_build_object('memberCount', v_member_count));

@@ -22,24 +22,26 @@ function jsonResponse(body, status = 200) {
   });
 }
 
+// Trust ONLY the platform-controlled Cloudflare edge header (`cf-connecting-ip`).
+// Never trust caller-spoofable `x-real-ip` or `x-forwarded-for` headers.
+// If `cf-connecting-ip` is absent (e.g. local dev without Cloudflare proxy), fall back
+// to a shared documented bucket so DB-backed rate limiting remains active.
 function getTrustedClientIp(req) {
   const cfIp = req.headers.get('cf-connecting-ip');
   if (cfIp && cfIp.trim()) {
     return cfIp.trim();
   }
-  const realIp = req.headers.get('x-real-ip');
-  if (realIp && realIp.trim()) {
-    return realIp.trim();
-  }
-  const xff = req.headers.get('x-forwarded-for');
-  if (xff && xff.trim()) {
-    const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
-    if (parts.length > 0) {
-      // Rightmost proxy-appended IP is safer than leftmost caller-supplied value
-      return parts[parts.length - 1];
-    }
-  }
   return 'unattributed_proxy_bucket';
+}
+
+function parseAllowCustomTeams(rawValue) {
+  if (rawValue === undefined) {
+    return { ok: true, value: false };
+  }
+  if (typeof rawValue !== 'boolean') {
+    return { ok: false, error: 'allowCustomTeams must be a boolean (true or false)' };
+  }
+  return { ok: true, value: rawValue };
 }
 
 function base64UrlEncode(input) {
@@ -178,12 +180,17 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: 'Missing required room creation fields' }, 400);
     }
 
+    const allowCustomCheck = parseAllowCustomTeams(body.allowCustomTeams);
+    if (!allowCustomCheck.ok) {
+      return jsonResponse({ error: allowCustomCheck.error }, 400);
+    }
+
     const { data, error } = await admin.rpc('create_playzone_room', {
       p_host_display_name: body.hostDisplayName,
       p_host_team_name: body.hostTeamName,
       p_game_type: body.gameType,
       p_max_teams: body.maxTeams,
-      p_allow_custom_teams: Boolean(body.allowCustomTeams),
+      p_allow_custom_teams: allowCustomCheck.value,
       p_join_pin: body.joinPin ?? null,
       p_teams: body.teams ?? [],
       p_config: body.config ?? {},
