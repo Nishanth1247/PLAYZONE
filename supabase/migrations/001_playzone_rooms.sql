@@ -485,6 +485,8 @@ GRANT EXECUTE ON FUNCTION public._can_access_room_realtime(text) TO authenticate
 
 -- =====================================================================
 -- 3b. PRIVATE REALTIME BROADCAST & PRESENCE AUTHORIZATION (realtime.messages)
+-- Note: RLS is already enabled by default on realtime.messages in Supabase.
+-- Do NOT run ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY (requires table owner).
 -- =====================================================================
 DO $$
 BEGIN
@@ -492,8 +494,6 @@ BEGIN
     SELECT 1 FROM information_schema.tables
     WHERE table_schema = 'realtime' AND table_name = 'messages'
   ) THEN
-    EXECUTE 'ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY';
-
     EXECUTE 'DROP POLICY IF EXISTS "playzone_private_realtime_select" ON realtime.messages';
     EXECUTE 'CREATE POLICY "playzone_private_realtime_select" ON realtime.messages FOR SELECT TO authenticated USING (public._can_access_room_realtime(realtime.topic()))';
 
