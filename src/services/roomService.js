@@ -22,42 +22,53 @@ function formatSupabaseError(error, fallbackMsg = 'Room operation failed') {
     error?.code === 'PGRST205'
   ) {
     return new Error(
-      'Supabase room tables/functions are not deployed yet. Run supabase/migrations/001_playzone_rooms.sql in your Supabase SQL Editor.'
+      'Supabase room schema is not deployed yet. Run supabase/migrations/001_playzone_rooms.sql in your Supabase SQL Editor.'
     );
   }
   return new Error(msg);
 }
 
 /**
- * Call the trusted room-gateway Edge Function when deployed; if the Edge Function
- * itself is unreachable (404 / network), returns null so caller can fall back to RPC.
+ * Mandatory gateway invocation for rate-limited & JWT-minting operations.
+ * Never falls back to direct unauthenticated RPCs.
  */
-async function invokeGateway(client, payload) {
+async function invokeGatewayRequired(client, payload) {
+  const { data, error } = await client.functions.invoke('room-gateway', {
+    body: payload,
+  });
+
+  if (error) {
+    const status = error?.context?.status;
+    if (status === 404 || error.name === 'FunctionsFetchError') {
+      throw new Error(
+        'Multiplayer room gateway is temporarily unavailable. Please try again in a moment.'
+      );
+    }
+    let serverMsg = error.message;
+    try {
+      const parsed = await error.context?.json?.();
+      if (parsed?.error) serverMsg = parsed.error;
+    } catch {
+      // Keep default message
+    }
+    throw new Error(serverMsg || 'Room gateway request failed. Please try again.');
+  }
+
+  return data?.data ?? null;
+}
+
+function isJwtExpiringSoon(jwt, bufferSeconds = 600) {
+  if (!jwt || typeof jwt !== 'string') return true;
   try {
-    const { data, error } = await client.functions.invoke('room-gateway', {
-      body: payload,
-    });
-    if (error) {
-      // Distinguish Edge Function deployment missing vs application-level 4xx/429 error
-      const status = error?.context?.status;
-      if (status === 404 || error.name === 'FunctionsFetchError') {
-        return { unavailable: true };
-      }
-      let serverMsg = error.message;
-      try {
-        const parsed = await error.context?.json?.();
-        if (parsed?.error) serverMsg = parsed.error;
-      } catch {
-        // Keep default message
-      }
-      throw new Error(serverMsg || 'Gateway request failed');
-    }
-    return { unavailable: false, data: data?.data ?? null };
-  } catch (err) {
-    if (err?.message && !err.message.includes('FunctionsFetchError')) {
-      throw err;
-    }
-    return { unavailable: true };
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(base64));
+    if (!json?.exp) return true;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return json.exp - nowSec <= bufferSeconds;
+  } catch {
+    return true;
   }
 }
 
@@ -168,8 +179,7 @@ export function syncUrlRoomCode(roomCode) {
 }
 
 /**
- * Create an Auction or Battle multiplayer room atomically in Supabase.
- * Receives a server-issued 256-bit host memberToken and scoped Realtime JWT.
+ * Create an Auction or Battle multiplayer room exclusively via room-gateway.
  */
 export async function createRoom({
   hostDisplayName,
@@ -184,7 +194,7 @@ export async function createRoom({
 }) {
   const client = ensureSupabase();
 
-  const gw = await invokeGateway(client, {
+  const data = await invokeGatewayRequired(client, {
     action: 'create',
     hostDisplayName,
     hostTeamName,
@@ -197,25 +207,12 @@ export async function createRoom({
     players,
   });
 
-  let data = gw.data;
-  if (gw.unavailable) {
-    const res = await client.rpc('create_playzone_room', {
-      p_host_display_name: hostDisplayName,
-      p_host_team_name: hostTeamName,
-      p_game_type: gameType,
-      p_max_teams: Number(maxTeams) || teams.length || 4,
-      p_allow_custom_teams: Boolean(allowCustomTeams),
-      p_join_pin: joinPin ? String(joinPin).trim() : null,
-      p_teams: teams,
-      p_config: config,
-      p_players: players,
-    });
-    if (res.error) throw formatSupabaseError(res.error, 'Failed to create room');
-    data = res.data;
+  if (!data?.roomCode || !data?.memberToken || !data?.realtimeJwt) {
+    throw new Error('Room creation response was incomplete. Please retry.');
   }
 
   saveMemberToken(data.roomCode, data.memberToken);
-  if (data.realtimeJwt) saveRealtimeJwt(data.roomCode, data.realtimeJwt);
+  saveRealtimeJwt(data.roomCode, data.realtimeJwt);
   saveActiveRoomCode(data.roomCode);
   syncUrlRoomCode(data.roomCode);
 
@@ -228,7 +225,7 @@ export async function createRoom({
 }
 
 /**
- * Rate-limited minimal pre-join preview lookup.
+ * Rate-limited minimal pre-join preview lookup exclusively via room-gateway.
  */
 export async function fetchRoomPreview(roomCode) {
   const client = ensureSupabase();
@@ -237,28 +234,16 @@ export async function fetchRoomPreview(roomCode) {
     throw new Error('Room code is required');
   }
 
-  const gw = await invokeGateway(client, {
+  const data = await invokeGatewayRequired(client, {
     action: 'preview',
     roomCode: normalized,
   });
-
-  if (!gw.unavailable) {
-    return gw.data || null;
-  }
-
-  const { data, error } = await client.rpc('get_room_preview', {
-    p_room_code: normalized,
-  });
-
-  if (error) {
-    throw formatSupabaseError(error, 'Failed to look up room');
-  }
 
   return data || null;
 }
 
 /**
- * Authenticated room snapshot retrieval (requires valid server-issued memberToken).
+ * Authenticated room snapshot retrieval via room-gateway (refreshes Realtime JWT).
  */
 export async function fetchRoomSnapshot(roomCode) {
   const client = ensureSupabase();
@@ -269,32 +254,24 @@ export async function fetchRoomSnapshot(roomCode) {
     return null;
   }
 
-  const gw = await invokeGateway(client, {
+  const data = await invokeGatewayRequired(client, {
     action: 'snapshot',
     roomCode: normalized,
     memberToken,
   });
 
-  let data = gw.data;
-  if (gw.unavailable) {
-    const res = await client.rpc('get_room_snapshot', {
-      p_room_code: normalized,
-      p_member_token: memberToken,
-    });
-    if (res.error) throw formatSupabaseError(res.error, 'Failed to load room snapshot');
-    data = res.data;
-  }
-
   if (data?.realtimeJwt) {
     saveRealtimeJwt(normalized, data.realtimeJwt);
+    if (typeof client.realtime?.setAuth === 'function') {
+      client.realtime.setAuth(data.realtimeJwt);
+    }
   }
 
   return data || null;
 }
 
 /**
- * Join a room (or reconnect using stored server-issued memberToken).
- * Rate limiting is enforced server-side via trusted headers + atomic DB locks.
+ * Join a room (or reconnect using stored server-issued memberToken) exclusively via room-gateway.
  */
 export async function joinRoom({
   roomCode,
@@ -307,7 +284,7 @@ export async function joinRoom({
   const normalized = String(roomCode || '').trim().toUpperCase();
   const existingToken = getMemberToken(normalized);
 
-  const gw = await invokeGateway(client, {
+  const data = await invokeGatewayRequired(client, {
     action: 'join',
     roomCode: normalized,
     displayName,
@@ -317,26 +294,14 @@ export async function joinRoom({
     existingToken,
   });
 
-  let data = gw.data;
-  if (gw.unavailable) {
-    const res = await client.rpc('join_playzone_room', {
-      p_room_code: normalized,
-      p_display_name: displayName,
-      p_team_name: teamName || null,
-      p_team_id: teamId || null,
-      p_pin: pin ? String(pin).trim() : null,
-      p_existing_token: existingToken,
-    });
-    if (res.error) throw formatSupabaseError(res.error, 'Unable to join room');
-    data = res.data;
+  if (!data?.roomCode || !data?.realtimeJwt) {
+    throw new Error('Unable to complete room join. Please retry.');
   }
 
   if (data.memberToken) {
     saveMemberToken(data.roomCode, data.memberToken);
   }
-  if (data.realtimeJwt) {
-    saveRealtimeJwt(data.roomCode, data.realtimeJwt);
-  }
+  saveRealtimeJwt(data.roomCode, data.realtimeJwt);
   saveActiveRoomCode(data.roomCode);
   syncUrlRoomCode(data.roomCode);
 
@@ -412,7 +377,7 @@ export async function hostManageRoom(roomId, roomCode, action, { targetMemberId 
 /**
  * Subscribe to the private room-scoped Realtime channel (Broadcast + Presence).
  * Uses `config: { private: true }` enforced by `realtime.messages` RLS policies,
- * authenticated with the room-scoped JWT issued by `room-gateway`.
+ * and automatically refreshes the scoped Realtime JWT before expiry.
  */
 export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt, onRoomUpdate, onPresenceSync }) {
   const client = ensureSupabase();
@@ -451,6 +416,18 @@ export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt
       }
     });
 
+  // Proactively refresh Realtime JWT if expiring within 10 minutes
+  const refreshInterval = setInterval(async () => {
+    const currentJwt = getRealtimeJwt(roomCode);
+    if (isJwtExpiringSoon(currentJwt, 600)) {
+      try {
+        await fetchRoomSnapshot(roomCode);
+      } catch {
+        // Member may have been removed or room closed; onRoomUpdate / loadSnapshot handles cleanup
+      }
+    }
+  }, 5 * 60 * 1000);
+
   const notifyPeers = () => {
     try {
       channel.send({
@@ -466,6 +443,7 @@ export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt
   return {
     notifyPeers,
     unsubscribe: () => {
+      clearInterval(refreshInterval);
       try {
         client.removeChannel(channel);
       } catch {

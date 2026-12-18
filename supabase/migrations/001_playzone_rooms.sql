@@ -1,12 +1,13 @@
 -- PLAYZONE Room-Based Multiplayer Schema, RLS & Hardened RPC Migration
 -- Security & Concurrency Model:
 --   1. Zero public SELECT/INSERT/UPDATE/DELETE policies on all room tables.
---   2. Server-issued 256-bit opaque member tokens (only SHA-256 hashes stored in DB).
---   3. Atomic team assignment via partial unique index + SELECT ... FOR UPDATE row locking.
---   4. Server-derived IP + room-global atomic rate limiting on PIN attempts & room previews.
---   5. Snapshot lifecycle enforcement: closed rooms rejected; completed rooms remain readable for final results.
---   6. Private Realtime Broadcast authorization via realtime.messages RLS checking room_members.
---   7. Safe pgcrypto schema normalization into `extensions` + SET search_path = ''.
+--   2. Gateway-only RPCs (create_playzone_room, get_room_preview, join_playzone_room)
+--      are revoked from anon/authenticated and granted ONLY to service_role.
+--   3. Durable rate-limiting: invalid PINs & throttled requests return structured JSON
+--      ({ ok: false, ... }) instead of raising exceptions so PostgreSQL commits attempt counters.
+--   4. Atomic team assignment via partial unique index + SELECT ... FOR UPDATE row locking.
+--   5. Private Realtime Broadcast authorization via SECURITY DEFINER _can_access_room_realtime()
+--      checking JWT room_id + member_id against live room_members rows.
 
 CREATE SCHEMA IF NOT EXISTS extensions;
 
@@ -15,7 +16,6 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
     CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
   ELSE
-    -- Normalize existing pgcrypto installation to extensions schema if installed elsewhere
     IF EXISTS (
       SELECT 1
       FROM pg_extension e
@@ -60,7 +60,6 @@ CREATE TABLE IF NOT EXISTS public.room_secrets (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Server-side atomic PIN attempt rate limiting (per-IP & room-global buckets)
 CREATE TABLE IF NOT EXISTS public.room_pin_attempts (
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
   attempt_key text NOT NULL,
@@ -70,8 +69,13 @@ CREATE TABLE IF NOT EXISTS public.room_pin_attempts (
   PRIMARY KEY (room_id, attempt_key)
 );
 
--- Server-side atomic preview enumeration rate limiting (per-IP bucket)
 CREATE TABLE IF NOT EXISTS public.room_preview_attempts (
+  attempt_key text PRIMARY KEY,
+  request_count integer NOT NULL DEFAULT 0,
+  window_started_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.room_create_attempts (
   attempt_key text PRIMARY KEY,
   request_count integer NOT NULL DEFAULT 0,
   window_started_at timestamptz NOT NULL DEFAULT now()
@@ -110,7 +114,6 @@ CREATE TABLE IF NOT EXISTS public.room_members (
 
 CREATE INDEX IF NOT EXISTS idx_room_members_room_id ON public.room_members (room_id);
 
--- Enforce atomic 1-participant-per-team at the database constraint level
 CREATE UNIQUE INDEX IF NOT EXISTS uq_room_members_room_team
   ON public.room_members (room_id, team_id)
   WHERE team_id IS NOT NULL;
@@ -168,6 +171,7 @@ ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_secrets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_pin_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_preview_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.room_create_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_game_config ENABLE ROW LEVEL SECURITY;
@@ -181,15 +185,16 @@ DROP POLICY IF EXISTS "room_game_config_select" ON public.room_game_config;
 DROP POLICY IF EXISTS "room_players_select" ON public.room_players;
 DROP POLICY IF EXISTS "room_events_select" ON public.room_events;
 
-REVOKE ALL ON public.rooms FROM anon, authenticated;
-REVOKE ALL ON public.room_secrets FROM anon, authenticated;
-REVOKE ALL ON public.room_pin_attempts FROM anon, authenticated;
-REVOKE ALL ON public.room_preview_attempts FROM anon, authenticated;
-REVOKE ALL ON public.room_teams FROM anon, authenticated;
-REVOKE ALL ON public.room_members FROM anon, authenticated;
-REVOKE ALL ON public.room_game_config FROM anon, authenticated;
-REVOKE ALL ON public.room_players FROM anon, authenticated;
-REVOKE ALL ON public.room_events FROM anon, authenticated;
+REVOKE ALL ON public.rooms FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_secrets FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_pin_attempts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_preview_attempts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_create_attempts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_teams FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_members FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_game_config FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_players FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_events FROM PUBLIC, anon, authenticated;
 
 -- Drop raw tables from supabase_realtime publication
 DO $$
@@ -206,61 +211,6 @@ BEGIN
         EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I', t);
       END IF;
     END LOOP;
-  END IF;
-END $$;
-
--- =====================================================================
--- 2b. PRIVATE REALTIME BROADCAST & PRESENCE AUTHORIZATION (realtime.messages)
--- Requires private: true channels + room-scoped JWT issued by room-gateway.
--- Removed members and non-members are blocked immediately by RLS.
--- =====================================================================
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'realtime' AND table_name = 'messages'
-  ) THEN
-    EXECUTE 'ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY';
-
-    EXECUTE 'DROP POLICY IF EXISTS "playzone_private_realtime_select" ON realtime.messages';
-    EXECUTE $pol$
-      CREATE POLICY "playzone_private_realtime_select"
-      ON realtime.messages
-      FOR SELECT
-      TO authenticated
-      USING (
-        EXISTS (
-          SELECT 1
-          FROM public.rooms r
-          JOIN public.room_members m ON m.room_id = r.id
-          WHERE realtime.topic() = ('playzone_room_' || r.id || '_' || r.realtime_secret)
-            AND r.status <> 'closed'
-            AND r.expires_at > now()
-            AND r.id::text = (auth.jwt() ->> 'room_id')
-            AND m.id::text = (auth.jwt() ->> 'member_id')
-        )
-      )
-    $pol$;
-
-    EXECUTE 'DROP POLICY IF EXISTS "playzone_private_realtime_insert" ON realtime.messages';
-    EXECUTE $pol$
-      CREATE POLICY "playzone_private_realtime_insert"
-      ON realtime.messages
-      FOR INSERT
-      TO authenticated
-      WITH CHECK (
-        EXISTS (
-          SELECT 1
-          FROM public.rooms r
-          JOIN public.room_members m ON m.room_id = r.id
-          WHERE realtime.topic() = ('playzone_room_' || r.id || '_' || r.realtime_secret)
-            AND r.status <> 'closed'
-            AND r.expires_at > now()
-            AND r.id::text = (auth.jwt() ->> 'room_id')
-            AND m.id::text = (auth.jwt() ->> 'member_id')
-        )
-      )
-    $pol$;
   END IF;
 END $$;
 
@@ -300,41 +250,53 @@ AS $$
   SELECT encode(extensions.digest(convert_to(trim(p_token), 'UTF8'), 'sha256'), 'hex');
 $$;
 
--- Derive trusted source IP hash from gateway headers (cannot be forged via RPC params)
-CREATE OR REPLACE FUNCTION public._derive_request_ip_hash()
-RETURNS text
-LANGUAGE plpgsql
+-- Narrowly scoped SECURITY DEFINER membership check for realtime.messages RLS.
+-- Grants zero broad SELECT access on room tables to authenticated/anon.
+CREATE OR REPLACE FUNCTION public._can_access_room_realtime(p_topic text)
+RETURNS boolean
+LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-DECLARE
-  v_headers jsonb;
-  v_ip text;
-BEGIN
-  BEGIN
-    v_headers := NULLIF(current_setting('request.headers', true), '')::jsonb;
-  EXCEPTION WHEN OTHERS THEN
-    v_headers := '{}'::jsonb;
-  END;
-
-  v_ip := COALESCE(
-    NULLIF(trim(split_part(COALESCE(v_headers->>'cf-connecting-ip', ''), ',', 1)), ''),
-    NULLIF(trim(split_part(COALESCE(v_headers->>'x-forwarded-for', ''), ',', 1)), ''),
-    NULLIF(trim(COALESCE(v_headers->>'x-real-ip', '')), ''),
-    'unknown'
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.rooms r
+    JOIN public.room_members m ON m.room_id = r.id
+    WHERE p_topic = ('playzone_room_' || r.id || '_' || r.realtime_secret)
+      AND r.status <> 'closed'
+      AND r.expires_at > now()
+      AND r.id::text = (auth.jwt() ->> 'room_id')
+      AND m.id::text = (auth.jwt() ->> 'member_id')
   );
-
-  RETURN encode(extensions.digest(convert_to(v_ip, 'UTF8'), 'sha256'), 'hex');
-END;
 $$;
 
 REVOKE ALL ON FUNCTION public._generate_playzone_room_code() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._hash_token(text) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public._derive_request_ip_hash() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._can_access_room_realtime(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public._can_access_room_realtime(text) TO authenticated;
 
 -- =====================================================================
--- 4. PUBLIC RPC 1: CREATE PLAYZONE ROOM
+-- 3b. PRIVATE REALTIME BROADCAST & PRESENCE AUTHORIZATION (realtime.messages)
+-- =====================================================================
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'realtime' AND table_name = 'messages'
+  ) THEN
+    EXECUTE 'ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY';
+
+    EXECUTE 'DROP POLICY IF EXISTS "playzone_private_realtime_select" ON realtime.messages';
+    EXECUTE 'CREATE POLICY "playzone_private_realtime_select" ON realtime.messages FOR SELECT TO authenticated USING (public._can_access_room_realtime(realtime.topic()))';
+
+    EXECUTE 'DROP POLICY IF EXISTS "playzone_private_realtime_insert" ON realtime.messages';
+    EXECUTE 'CREATE POLICY "playzone_private_realtime_insert" ON realtime.messages FOR INSERT TO authenticated WITH CHECK (public._can_access_room_realtime(realtime.topic()))';
+  END IF;
+END $$;
+
+-- =====================================================================
+-- 4. GATEWAY-ONLY RPC 1: CREATE PLAYZONE ROOM (service_role only)
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.create_playzone_room(
   p_host_display_name text,
@@ -345,7 +307,8 @@ CREATE OR REPLACE FUNCTION public.create_playzone_room(
   p_join_pin text DEFAULT NULL,
   p_teams jsonb DEFAULT '[]'::jsonb,
   p_config jsonb DEFAULT '{}'::jsonb,
-  p_players jsonb DEFAULT '[]'::jsonb
+  p_players jsonb DEFAULT '[]'::jsonb,
+  p_source_ip_hash text DEFAULT 'unattributed'
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -353,6 +316,8 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_ip_key text := COALESCE(NULLIF(trim(p_source_ip_hash), ''), 'unattributed');
+  v_create_attempts public.room_create_attempts%ROWTYPE;
   v_room_id uuid;
   v_room_code text;
   v_raw_host_token text;
@@ -380,6 +345,25 @@ DECLARE
   v_base_price numeric(10,2);
   v_rating numeric(10,2);
 BEGIN
+  -- Durable room creation rate limit: max 10 rooms / 15 min per source IP hash
+  INSERT INTO public.room_create_attempts (attempt_key, request_count, window_started_at)
+  VALUES (v_ip_key, 1, now())
+  ON CONFLICT (attempt_key) DO UPDATE
+  SET
+    request_count = CASE
+      WHEN public.room_create_attempts.window_started_at < now() - interval '15 minutes' THEN 1
+      ELSE public.room_create_attempts.request_count + 1
+    END,
+    window_started_at = CASE
+      WHEN public.room_create_attempts.window_started_at < now() - interval '15 minutes' THEN now()
+      ELSE public.room_create_attempts.window_started_at
+    END
+  RETURNING * INTO v_create_attempts;
+
+  IF v_create_attempts.request_count > 10 THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'rate_limited', 'error', 'Too many rooms created. Please wait before creating another.');
+  END IF;
+
   IF p_host_display_name IS NULL OR length(trim(p_host_display_name)) < 1 OR length(trim(p_host_display_name)) > 32 THEN
     RAISE EXCEPTION 'Host display name must be between 1 and 32 characters';
   END IF;
@@ -554,6 +538,7 @@ BEGIN
   );
 
   RETURN jsonb_build_object(
+    'ok', true,
     'roomId', v_room_id,
     'roomCode', v_room_code,
     'memberId', v_host_member_id,
@@ -563,10 +548,11 @@ END;
 $$;
 
 -- =====================================================================
--- PUBLIC RPC 2: GET ROOM PREVIEW (Rate-Limited Minimal Pre-Join Info)
+-- 5. GATEWAY-ONLY RPC 2: GET ROOM PREVIEW (service_role only)
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.get_room_preview(
-  p_room_code text
+  p_room_code text,
+  p_source_ip_hash text DEFAULT 'unattributed'
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -574,17 +560,14 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_ip_hash text;
+  v_ip_key text := COALESCE(NULLIF(trim(p_source_ip_hash), ''), 'unattributed');
   v_attempts public.room_preview_attempts%ROWTYPE;
   v_room public.rooms%ROWTYPE;
   v_member_count integer;
   v_teams jsonb;
 BEGIN
-  v_ip_hash := public._derive_request_ip_hash();
-
-  -- Atomic sliding-window rate limit: max 20 preview requests per minute per source IP
   INSERT INTO public.room_preview_attempts (attempt_key, request_count, window_started_at)
-  VALUES (v_ip_hash, 1, now())
+  VALUES (v_ip_key, 1, now())
   ON CONFLICT (attempt_key) DO UPDATE
   SET
     request_count = CASE
@@ -598,11 +581,15 @@ BEGIN
   RETURNING * INTO v_attempts;
 
   IF v_attempts.request_count > 20 THEN
-    RAISE EXCEPTION 'Too many room lookups. Please wait a minute and try again.';
+    RETURN jsonb_build_object(
+      'ok', false,
+      'code', 'rate_limited',
+      'error', 'Too many room lookups. Please wait a minute and try again.'
+    );
   END IF;
 
   IF p_room_code IS NULL OR length(trim(p_room_code)) < 4 THEN
-    RETURN NULL;
+    RETURN jsonb_build_object('ok', true, 'preview', NULL);
   END IF;
 
   SELECT * INTO v_room
@@ -612,12 +599,11 @@ BEGIN
     AND status <> 'closed';
 
   IF NOT FOUND THEN
-    RETURN NULL;
+    RETURN jsonb_build_object('ok', true, 'preview', NULL);
   END IF;
 
   SELECT count(*) INTO v_member_count FROM public.room_members WHERE room_id = v_room.id;
 
-  -- Minimal join-only team summary (no host identity, no member names, no config)
   SELECT COALESCE(jsonb_agg(
     jsonb_build_object(
       'id', t.id,
@@ -632,20 +618,25 @@ BEGIN
   WHERE t.room_id = v_room.id;
 
   RETURN jsonb_build_object(
-    'roomCode', v_room.room_code,
-    'gameType', v_room.game_type,
-    'status', v_room.status,
-    'hasPin', v_room.has_pin,
-    'allowCustomTeams', v_room.allow_custom_teams,
-    'maxTeams', v_room.max_teams,
-    'memberCount', v_member_count,
-    'teams', v_teams
+    'ok', true,
+    'preview', jsonb_build_object(
+      'roomCode', v_room.room_code,
+      'gameType', v_room.game_type,
+      'status', v_room.status,
+      'hasPin', v_room.has_pin,
+      'allowCustomTeams', v_room.allow_custom_teams,
+      'maxTeams', v_room.max_teams,
+      'memberCount', v_member_count,
+      'teams', v_teams
+    )
   );
 END;
 $$;
 
 -- =====================================================================
--- PUBLIC RPC 3: JOIN PLAYZONE ROOM (Atomic Locking + Trusted Rate Limit)
+-- 6. GATEWAY-ONLY RPC 3: JOIN PLAYZONE ROOM (service_role only)
+-- Returns { ok: false, ... } on invalid PIN / lockout so PostgreSQL
+-- COMMITS the failed attempt increments durably!
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.join_playzone_room(
   p_room_code text,
@@ -653,7 +644,8 @@ CREATE OR REPLACE FUNCTION public.join_playzone_room(
   p_team_name text DEFAULT NULL,
   p_team_id uuid DEFAULT NULL,
   p_pin text DEFAULT NULL,
-  p_existing_token text DEFAULT NULL
+  p_existing_token text DEFAULT NULL,
+  p_source_ip_hash text DEFAULT 'unattributed'
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -665,7 +657,7 @@ DECLARE
   v_existing_token_hash text;
   v_existing_member public.room_members%ROWTYPE;
   v_pin_hash text;
-  v_ip_hash text;
+  v_ip_key text := COALESCE(NULLIF(trim(p_source_ip_hash), ''), 'unattributed');
   v_ip_attempt public.room_pin_attempts%ROWTYPE;
   v_global_attempt public.room_pin_attempts%ROWTYPE;
   v_target_team public.room_teams%ROWTYPE;
@@ -677,7 +669,6 @@ DECLARE
   v_member_token_hash text;
   v_member_id uuid;
 BEGIN
-  -- Lock the room row FOR UPDATE to serialize concurrent joins & custom-team creation
   SELECT * INTO v_room
   FROM public.rooms
   WHERE upper(room_code) = upper(trim(COALESCE(p_room_code, '')))
@@ -686,10 +677,9 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'Room not found, closed, or expired';
+    RETURN jsonb_build_object('ok', false, 'code', 'not_found', 'error', 'Room not found, closed, or expired');
   END IF;
 
-  -- Reconnection via existing server-issued token (allowed in lobby & in_progress)
   IF p_existing_token IS NOT NULL AND length(trim(p_existing_token)) >= 32 THEN
     v_existing_token_hash := public._hash_token(p_existing_token);
     SELECT * INTO v_existing_member
@@ -702,6 +692,7 @@ BEGIN
       WHERE id = v_existing_member.id;
 
       RETURN jsonb_build_object(
+        'ok', true,
         'roomId', v_room.id,
         'roomCode', v_room.room_code,
         'memberId', v_existing_member.id,
@@ -712,33 +703,30 @@ BEGIN
   END IF;
 
   IF v_room.status <> 'lobby' THEN
-    RAISE EXCEPTION 'Game has already started in this room';
+    RETURN jsonb_build_object('ok', false, 'code', 'already_started', 'error', 'Game has already started in this room');
   END IF;
 
-  -- Server-derived PIN verification & dual-bucket atomic rate limiting
+  -- Durable PIN rate limiting (commits even on failure)
   IF v_room.has_pin THEN
-    v_ip_hash := public._derive_request_ip_hash();
-
     SELECT * INTO v_ip_attempt
     FROM public.room_pin_attempts
-    WHERE room_id = v_room.id AND attempt_key = v_ip_hash;
+    WHERE room_id = v_room.id AND attempt_key = v_ip_key;
 
     SELECT * INTO v_global_attempt
     FROM public.room_pin_attempts
     WHERE room_id = v_room.id AND attempt_key = '__room_global__';
 
-    IF (FOUND AND v_global_attempt.locked_until IS NOT NULL AND v_global_attempt.locked_until > now())
+    IF (v_global_attempt.locked_until IS NOT NULL AND v_global_attempt.locked_until > now())
        OR (v_ip_attempt.locked_until IS NOT NULL AND v_ip_attempt.locked_until > now()) THEN
-      RAISE EXCEPTION 'Too many failed PIN attempts. Please try again later.';
+      RETURN jsonb_build_object('ok', false, 'code', 'pin_locked', 'error', 'Too many failed PIN attempts. Please try again later.');
     END IF;
 
     SELECT join_pin_hash INTO v_pin_hash FROM public.room_secrets WHERE room_id = v_room.id;
 
     IF p_pin IS NULL OR length(trim(p_pin)) = 0 OR v_pin_hash IS NULL
        OR extensions.crypt(trim(p_pin), v_pin_hash) <> v_pin_hash THEN
-      -- Per-IP atomic increment (5 attempts -> 15m lock)
       INSERT INTO public.room_pin_attempts (room_id, attempt_key, failed_attempts, locked_until, last_attempt_at)
-      VALUES (v_room.id, v_ip_hash, 1, NULL, now())
+      VALUES (v_room.id, v_ip_key, 1, NULL, now())
       ON CONFLICT (room_id, attempt_key) DO UPDATE
       SET
         failed_attempts = CASE
@@ -752,7 +740,6 @@ BEGIN
         END,
         last_attempt_at = now();
 
-      -- Room-global atomic increment (10 attempts -> 15m lock across all IPs)
       INSERT INTO public.room_pin_attempts (room_id, attempt_key, failed_attempts, locked_until, last_attempt_at)
       VALUES (v_room.id, '__room_global__', 1, NULL, now())
       ON CONFLICT (room_id, attempt_key) DO UPDATE
@@ -768,22 +755,23 @@ BEGIN
         END,
         last_attempt_at = now();
 
-      RAISE EXCEPTION 'Unable to join room with provided credentials';
+      -- Return structured failure so PostgreSQL commits the attempt increments!
+      RETURN jsonb_build_object('ok', false, 'code', 'invalid_pin', 'error', 'Unable to join room with provided credentials');
     END IF;
 
     DELETE FROM public.room_pin_attempts
-    WHERE room_id = v_room.id AND attempt_key IN (v_ip_hash, '__room_global__');
+    WHERE room_id = v_room.id AND attempt_key IN (v_ip_key, '__room_global__');
   END IF;
 
   IF p_display_name IS NULL OR length(trim(p_display_name)) < 1 OR length(trim(p_display_name)) > 32 THEN
-    RAISE EXCEPTION 'Display name must be between 1 and 32 characters';
+    RETURN jsonb_build_object('ok', false, 'code', 'invalid_name', 'error', 'Display name must be between 1 and 32 characters');
   END IF;
 
   IF EXISTS (
     SELECT 1 FROM public.room_members
     WHERE room_id = v_room.id AND lower(display_name) = lower(trim(p_display_name))
   ) THEN
-    RAISE EXCEPTION 'Display name is already taken in this room';
+    RETURN jsonb_build_object('ok', false, 'code', 'name_taken', 'error', 'Display name is already taken in this room');
   END IF;
 
   IF p_team_id IS NOT NULL THEN
@@ -792,14 +780,14 @@ BEGIN
     WHERE id = p_team_id AND room_id = v_room.id;
 
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'Selected team does not exist in this room';
+      RETURN jsonb_build_object('ok', false, 'code', 'team_not_found', 'error', 'Selected team does not exist in this room');
     END IF;
 
     v_team_id := v_target_team.id;
     v_team_name := v_target_team.name;
   ELSE
     IF p_team_name IS NULL OR length(trim(p_team_name)) < 1 OR length(trim(p_team_name)) > 40 THEN
-      RAISE EXCEPTION 'Team name must be between 1 and 40 characters';
+      RETURN jsonb_build_object('ok', false, 'code', 'invalid_team', 'error', 'Team name must be between 1 and 40 characters');
     END IF;
 
     SELECT * INTO v_target_team
@@ -811,12 +799,12 @@ BEGIN
       v_team_name := v_target_team.name;
     ELSE
       IF NOT v_room.allow_custom_teams THEN
-        RAISE EXCEPTION 'Please select one of the host-configured teams';
+        RETURN jsonb_build_object('ok', false, 'code', 'custom_teams_disabled', 'error', 'Please select one of the host-configured teams');
       END IF;
 
       SELECT count(*) INTO v_team_count FROM public.room_teams WHERE room_id = v_room.id;
       IF v_team_count >= v_room.max_teams THEN
-        RAISE EXCEPTION 'Maximum team limit (%) reached for this room', v_room.max_teams;
+        RETURN jsonb_build_object('ok', false, 'code', 'max_teams_reached', 'error', format('Maximum team limit (%s) reached for this room', v_room.max_teams));
       END IF;
 
       SELECT starting_purse INTO v_starting_purse FROM public.room_game_config WHERE room_id = v_room.id;
@@ -841,7 +829,7 @@ BEGIN
     )
     RETURNING id INTO v_member_id;
   EXCEPTION WHEN unique_violation THEN
-    RAISE EXCEPTION 'Display name or selected team is already claimed in this room';
+    RETURN jsonb_build_object('ok', false, 'code', 'conflict', 'error', 'Display name or selected team is already claimed in this room');
   END;
 
   INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
@@ -853,6 +841,7 @@ BEGIN
   );
 
   RETURN jsonb_build_object(
+    'ok', true,
     'roomId', v_room.id,
     'roomCode', v_room.room_code,
     'memberId', v_member_id,
@@ -863,8 +852,7 @@ END;
 $$;
 
 -- =====================================================================
--- PUBLIC RPC 4: GET AUTHENTICATED ROOM SNAPSHOT
--- Rejects closed & expired rooms. Completed rooms remain readable for results.
+-- 7. MEMBER-AUTHENTICATED RPC 4: GET AUTHENTICATED ROOM SNAPSHOT
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.get_room_snapshot(
   p_room_code text,
@@ -998,7 +986,7 @@ END;
 $$;
 
 -- =====================================================================
--- PUBLIC RPC 5: PARTICIPANT UPDATE OWN PROFILE / READY STATUS
+-- 8. MEMBER-AUTHENTICATED RPC 5: UPDATE MEMBER STATE
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.update_room_member_state(
   p_room_id uuid,
@@ -1070,7 +1058,7 @@ END;
 $$;
 
 -- =====================================================================
--- PUBLIC RPC 6: PARTICIPANT LEAVE ROOM
+-- 9. MEMBER-AUTHENTICATED RPC 6: LEAVE ROOM
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.leave_playzone_room(
   p_room_id uuid,
@@ -1112,7 +1100,7 @@ END;
 $$;
 
 -- =====================================================================
--- PUBLIC RPC 7: HOST ACTIONS
+-- 10. HOST-AUTHENTICATED RPC 7: HOST MANAGE ROOM
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.host_manage_room(
   p_room_id uuid,
@@ -1203,18 +1191,26 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.get_room_preview(text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text) FROM PUBLIC;
+-- =====================================================================
+-- 11. STRICT FUNCTION EXECUTION GRANTS
+-- Gateway-only RPCs: service_role ONLY (revoked from anon & authenticated)
+-- Member-token RPCs: anon & authenticated
+-- =====================================================================
+
+REVOKE ALL ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.get_room_preview(text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text, text) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.get_room_preview(text, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text, text) TO service_role;
+
 REVOKE ALL ON FUNCTION public.get_room_snapshot(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.leave_playzone_room(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.get_room_preview(text) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.get_room_snapshot(text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_room_snapshot(text, text) TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.leave_playzone_room(uuid, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) TO anon, authenticated;
