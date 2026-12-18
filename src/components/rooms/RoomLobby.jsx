@@ -87,6 +87,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     if (!realtimeTopic || !currentMemberId) return undefined;
 
     const sub = subscribeToRoom(realtimeTopic, currentMemberId, {
+      roomCode,
+      realtimeJwt: snapshot?.realtimeJwt,
       onRoomUpdate: () => {
         loadSnapshot();
       },

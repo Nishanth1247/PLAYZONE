@@ -238,7 +238,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                     </span>
                   </div>
                   <div className="text-xs" style={{ color: theme.colors.textSecondary }}>
-                    Host: <strong>{preview.hostDisplayName}</strong> • {preview.memberCount}/{preview.maxTeams} joined
+                    {preview.memberCount}/{preview.maxTeams} participants joined
                   </div>
                 </div>
               </div>
