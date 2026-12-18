@@ -81,6 +81,12 @@ CREATE TABLE IF NOT EXISTS public.room_create_attempts (
   window_started_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS public.room_join_attempts (
+  attempt_key text PRIMARY KEY,
+  request_count integer NOT NULL DEFAULT 0,
+  window_started_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS public.room_teams (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
@@ -172,6 +178,7 @@ ALTER TABLE public.room_secrets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_pin_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_preview_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_create_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.room_join_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_game_config ENABLE ROW LEVEL SECURITY;
@@ -190,6 +197,7 @@ REVOKE ALL ON public.room_secrets FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_pin_attempts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_preview_attempts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_create_attempts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_join_attempts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_teams FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_members FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_game_config FROM PUBLIC, anon, authenticated;
@@ -271,8 +279,48 @@ AS $$
   );
 $$;
 
+CREATE OR REPLACE FUNCTION public._cleanup_expired_rate_limits()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  -- Bounded cleanup: only rows strictly older than 1 hour (never active 1m/15m windows or active lockouts)
+  DELETE FROM public.room_preview_attempts
+  WHERE attempt_key IN (
+    SELECT attempt_key FROM public.room_preview_attempts
+    WHERE window_started_at < now() - interval '1 hour'
+    LIMIT 50
+  );
+
+  DELETE FROM public.room_create_attempts
+  WHERE attempt_key IN (
+    SELECT attempt_key FROM public.room_create_attempts
+    WHERE window_started_at < now() - interval '1 hour'
+    LIMIT 50
+  );
+
+  DELETE FROM public.room_join_attempts
+  WHERE attempt_key IN (
+    SELECT attempt_key FROM public.room_join_attempts
+    WHERE window_started_at < now() - interval '1 hour'
+    LIMIT 50
+  );
+
+  DELETE FROM public.room_pin_attempts
+  WHERE ctid IN (
+    SELECT ctid FROM public.room_pin_attempts
+    WHERE last_attempt_at < now() - interval '1 hour'
+      AND (locked_until IS NULL OR locked_until < now())
+    LIMIT 50
+  );
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public._generate_playzone_room_code() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._hash_token(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._cleanup_expired_rate_limits() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._can_access_room_realtime(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._can_access_room_realtime(text) TO authenticated;
 
@@ -345,6 +393,11 @@ DECLARE
   v_base_price numeric(10,2);
   v_rating numeric(10,2);
 BEGIN
+  -- Opportunistic bounded retention cleanup (never deletes active windows)
+  IF random() < 0.05 THEN
+    PERFORM public._cleanup_expired_rate_limits();
+  END IF;
+
   -- Durable room creation rate limit: max 10 rooms / 15 min per source IP hash
   INSERT INTO public.room_create_attempts (attempt_key, request_count, window_started_at)
   VALUES (v_ip_key, 1, now())
@@ -566,6 +619,10 @@ DECLARE
   v_member_count integer;
   v_teams jsonb;
 BEGIN
+  IF random() < 0.05 THEN
+    PERFORM public._cleanup_expired_rate_limits();
+  END IF;
+
   INSERT INTO public.room_preview_attempts (attempt_key, request_count, window_started_at)
   VALUES (v_ip_key, 1, now())
   ON CONFLICT (attempt_key) DO UPDATE
@@ -658,6 +715,7 @@ DECLARE
   v_existing_member public.room_members%ROWTYPE;
   v_pin_hash text;
   v_ip_key text := COALESCE(NULLIF(trim(p_source_ip_hash), ''), 'unattributed');
+  v_global_join public.room_join_attempts%ROWTYPE;
   v_ip_attempt public.room_pin_attempts%ROWTYPE;
   v_global_attempt public.room_pin_attempts%ROWTYPE;
   v_target_team public.room_teams%ROWTYPE;
@@ -669,6 +727,33 @@ DECLARE
   v_member_token_hash text;
   v_member_id uuid;
 BEGIN
+  IF random() < 0.05 THEN
+    PERFORM public._cleanup_expired_rate_limits();
+  END IF;
+
+  -- Durable per-IP global join rate limit across ALL room codes (30 attempts / 15 min)
+  INSERT INTO public.room_join_attempts (attempt_key, request_count, window_started_at)
+  VALUES (v_ip_key, 1, now())
+  ON CONFLICT (attempt_key) DO UPDATE
+  SET
+    request_count = CASE
+      WHEN public.room_join_attempts.window_started_at < now() - interval '15 minutes' THEN 1
+      ELSE public.room_join_attempts.request_count + 1
+    END,
+    window_started_at = CASE
+      WHEN public.room_join_attempts.window_started_at < now() - interval '15 minutes' THEN now()
+      ELSE public.room_join_attempts.window_started_at
+    END
+  RETURNING * INTO v_global_join;
+
+  IF v_global_join.request_count > 30 THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'code', 'rate_limited',
+      'error', 'Too many join attempts. Please wait before trying again.'
+    );
+  END IF;
+
   SELECT * INTO v_room
   FROM public.rooms
   WHERE upper(room_code) = upper(trim(COALESCE(p_room_code, '')))
@@ -1078,7 +1163,7 @@ BEGIN
     RAISE EXCEPTION 'Unauthorized: valid session token required';
   END IF;
 
-  SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id;
+  SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id FOR UPDATE;
   IF NOT FOUND OR v_room.expires_at <= now() OR v_room.status IN ('closed', 'completed') THEN
     RAISE EXCEPTION 'Room not found, closed, completed, or expired';
   END IF;
@@ -1214,3 +1299,31 @@ GRANT EXECUTE ON FUNCTION public.get_room_snapshot(text, text) TO anon, authenti
 GRANT EXECUTE ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.leave_playzone_room(uuid, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) TO anon, authenticated;
+
+-- =====================================================================
+-- 12. REVOKE & DROP OBSOLETE OVERLOADS FROM EARLIER DRAFTS
+-- Safe on both fresh databases and databases with prior draft migrations.
+-- =====================================================================
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT
+      n.nspname AS schema_name,
+      p.proname AS func_name,
+      pg_get_function_identity_arguments(p.oid) AS args
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND (
+        (p.proname = 'create_playzone_room' AND pg_get_function_identity_arguments(p.oid) <> 'p_host_display_name text, p_host_team_name text, p_game_type text, p_max_teams integer, p_allow_custom_teams boolean, p_join_pin text, p_teams jsonb, p_config jsonb, p_players jsonb, p_source_ip_hash text')
+        OR (p.proname = 'get_room_preview' AND pg_get_function_identity_arguments(p.oid) <> 'p_room_code text, p_source_ip_hash text')
+        OR (p.proname = 'join_playzone_room' AND pg_get_function_identity_arguments(p.oid) <> 'p_room_code text, p_display_name text, p_team_name text, p_team_id uuid, p_pin text, p_existing_token text, p_source_ip_hash text')
+        OR (p.proname = 'generate_playzone_room_code')
+      )
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %I.%I(%s) FROM PUBLIC, anon, authenticated', r.schema_name, r.func_name, r.args);
+    EXECUTE format('DROP FUNCTION IF EXISTS %I.%I(%s)', r.schema_name, r.func_name, r.args);
+  END LOOP;
+END $$;
