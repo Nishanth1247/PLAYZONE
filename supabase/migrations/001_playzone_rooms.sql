@@ -1,17 +1,27 @@
--- PLAYZONE Room-Based Multiplayer Schema & RLS Migration
--- Phase 1: rooms, room_secrets, room_members, room_teams, room_game_config, room_players, room_events
--- Safe, idempotent migration for Supabase SQL Editor (Project: ydshegogaqsjhzbwgijp)
+-- PLAYZONE Room-Based Multiplayer Schema, RLS & Hardened RPC Migration
+-- Security Model:
+--   1. Zero public SELECT/INSERT/UPDATE/DELETE policies for anon/authenticated.
+--   2. Server-issued 256-bit opaque member tokens (only SHA-256 hashes stored in DB).
+--   3. Host authorization verified against host_token_hash + role = 'host'.
+--   4. Bcrypt-hashed PINs in private room_secrets table + server-side rate limiting.
+--   5. Room-scoped Realtime via server-issued 128-bit realtime_secret (no public postgres_changes).
+--   6. All SECURITY DEFINER functions use SET search_path = '' and fully qualified identifiers.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 
--- 1. ROOMS
+-- =====================================================================
+-- 1. TABLES
+-- =====================================================================
+
 CREATE TABLE IF NOT EXISTS public.rooms (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_code text NOT NULL UNIQUE,
   game_type text NOT NULL CHECK (game_type IN ('auction', 'battle')),
   status text NOT NULL DEFAULT 'lobby' CHECK (status IN ('lobby', 'in_progress', 'completed', 'closed')),
-  host_session_id text NOT NULL,
+  host_token_hash text NOT NULL,
   host_display_name text NOT NULL,
+  realtime_secret text NOT NULL,
   has_pin boolean NOT NULL DEFAULT false,
   allow_custom_teams boolean NOT NULL DEFAULT false,
   max_teams integer NOT NULL CHECK (max_teams BETWEEN 2 AND 16),
@@ -20,26 +30,39 @@ CREATE TABLE IF NOT EXISTS public.rooms (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Upgrade existing columns safely if migrating from an earlier draft
+ALTER TABLE public.rooms ADD COLUMN IF NOT EXISTS host_token_hash text;
+ALTER TABLE public.rooms ADD COLUMN IF NOT EXISTS realtime_secret text;
+
 CREATE INDEX IF NOT EXISTS idx_rooms_room_code ON public.rooms (room_code);
 CREATE INDEX IF NOT EXISTS idx_rooms_status ON public.rooms (status);
 CREATE INDEX IF NOT EXISTS idx_rooms_expires_at ON public.rooms (expires_at);
 
--- 1b. ROOM SECRETS (Server-only PIN hashes; never readable via anon/authenticated SELECT)
+-- Private server-only table for bcrypt PIN hashes
 CREATE TABLE IF NOT EXISTS public.room_secrets (
   room_id uuid PRIMARY KEY REFERENCES public.rooms(id) ON DELETE CASCADE,
   join_pin_hash text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 2. ROOM TEAMS
+-- Server-side PIN attempt rate limiting
+CREATE TABLE IF NOT EXISTS public.room_pin_attempts (
+  room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
+  attempt_key text NOT NULL,
+  failed_attempts integer NOT NULL DEFAULT 0,
+  locked_until timestamptz,
+  last_attempt_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_id, attempt_key)
+);
+
 CREATE TABLE IF NOT EXISTS public.room_teams (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
   team_index integer NOT NULL,
   name text NOT NULL,
   color text NOT NULL DEFAULT '#45C4A1',
-  starting_purse numeric(10,2) NOT NULL DEFAULT 100,
-  remaining_purse numeric(10,2) NOT NULL DEFAULT 100,
+  starting_purse numeric(10,2) NOT NULL DEFAULT 100 CHECK (starting_purse > 0 AND starting_purse <= 100000),
+  remaining_purse numeric(10,2) NOT NULL DEFAULT 100 CHECK (remaining_purse >= 0),
   is_custom boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uq_room_teams_name UNIQUE (room_id, name)
@@ -47,11 +70,10 @@ CREATE TABLE IF NOT EXISTS public.room_teams (
 
 CREATE INDEX IF NOT EXISTS idx_room_teams_room_id ON public.room_teams (room_id);
 
--- 3. ROOM MEMBERS
 CREATE TABLE IF NOT EXISTS public.room_members (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
-  session_id text NOT NULL,
+  member_token_hash text NOT NULL,
   display_name text NOT NULL,
   team_id uuid REFERENCES public.room_teams(id) ON DELETE SET NULL,
   team_name text NOT NULL,
@@ -60,29 +82,27 @@ CREATE TABLE IF NOT EXISTS public.room_members (
   connection_status text NOT NULL DEFAULT 'online' CHECK (connection_status IN ('online', 'offline')),
   last_seen_at timestamptz NOT NULL DEFAULT now(),
   joined_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT uq_room_members_session UNIQUE (room_id, session_id),
+  CONSTRAINT uq_room_members_token_hash UNIQUE (room_id, member_token_hash),
   CONSTRAINT uq_room_members_display_name UNIQUE (room_id, display_name)
 );
 
 CREATE INDEX IF NOT EXISTS idx_room_members_room_id ON public.room_members (room_id);
 
--- 4. ROOM GAME CONFIG
 CREATE TABLE IF NOT EXISTS public.room_game_config (
   room_id uuid PRIMARY KEY REFERENCES public.rooms(id) ON DELETE CASCADE,
   game_type text NOT NULL CHECK (game_type IN ('auction', 'battle')),
-  starting_purse numeric(10,2) NOT NULL DEFAULT 100,
-  min_squad_size integer NOT NULL DEFAULT 1,
-  max_squad_size integer NOT NULL DEFAULT 8,
-  players_per_team integer NOT NULL DEFAULT 3,
-  match_lineup_size integer NOT NULL DEFAULT 3,
-  timer_duration integer NOT NULL DEFAULT 20,
+  starting_purse numeric(10,2) NOT NULL DEFAULT 100 CHECK (starting_purse > 0 AND starting_purse <= 100000),
+  min_squad_size integer NOT NULL DEFAULT 1 CHECK (min_squad_size >= 1 AND min_squad_size <= 50),
+  max_squad_size integer NOT NULL DEFAULT 8 CHECK (max_squad_size >= 1 AND max_squad_size <= 50),
+  players_per_team integer NOT NULL DEFAULT 3 CHECK (players_per_team >= 1 AND players_per_team <= 25),
+  match_lineup_size integer NOT NULL DEFAULT 3 CHECK (match_lineup_size >= 1 AND match_lineup_size <= 25),
+  timer_duration integer NOT NULL DEFAULT 20 CHECK (timer_duration BETWEEN 5 AND 300),
   shuffle_players boolean NOT NULL DEFAULT false,
   anti_self_bidding boolean NOT NULL DEFAULT true,
   settings jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 5. ROOM PLAYERS
 CREATE TABLE IF NOT EXISTS public.room_players (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
@@ -91,8 +111,8 @@ CREATE TABLE IF NOT EXISTS public.room_players (
   name text NOT NULL,
   role text,
   category text,
-  base_price numeric(10,2) NOT NULL DEFAULT 1,
-  rating numeric(10,2),
+  base_price numeric(10,2) NOT NULL DEFAULT 1 CHECK (base_price > 0 AND base_price <= 10000),
+  rating numeric(10,2) CHECK (rating IS NULL OR (rating >= 0 AND rating <= 1000)),
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sold', 'unsold')),
   sold_to_team_id uuid REFERENCES public.room_teams(id) ON DELETE SET NULL,
@@ -102,11 +122,10 @@ CREATE TABLE IF NOT EXISTS public.room_players (
 
 CREATE INDEX IF NOT EXISTS idx_room_players_room_id ON public.room_players (room_id, player_order);
 
--- 6. ROOM EVENTS
 CREATE TABLE IF NOT EXISTS public.room_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
-  actor_session_id text,
+  actor_member_id uuid REFERENCES public.room_members(id) ON DELETE SET NULL,
   event_type text NOT NULL,
   payload jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -115,57 +134,66 @@ CREATE TABLE IF NOT EXISTS public.room_events (
 CREATE INDEX IF NOT EXISTS idx_room_events_room_id ON public.room_events (room_id, created_at DESC);
 
 -- =====================================================================
--- ROW LEVEL SECURITY (RLS)
--- Direct INSERT / UPDATE / DELETE from anon / authenticated is blocked.
--- room_secrets has zero SELECT policies (server-only via SECURITY DEFINER).
+-- 2. STRICT ROW LEVEL SECURITY (ZERO PUBLIC ACCESS)
+-- All table access is denied to anon & authenticated directly.
+-- Authorized access occurs exclusively via hardened SECURITY DEFINER RPCs.
 -- =====================================================================
 
 ALTER TABLE public.rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_secrets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.room_pin_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_game_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_players ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_events ENABLE ROW LEVEL SECURITY;
 
+-- Drop any legacy permissive policies if they exist
 DROP POLICY IF EXISTS "rooms_select_active" ON public.rooms;
-CREATE POLICY "rooms_select_active" ON public.rooms
-  FOR SELECT TO anon, authenticated
-  USING (expires_at > now() AND status <> 'closed');
-
 DROP POLICY IF EXISTS "room_teams_select" ON public.room_teams;
-CREATE POLICY "room_teams_select" ON public.room_teams
-  FOR SELECT TO anon, authenticated
-  USING (EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.expires_at > now() AND r.status <> 'closed'));
-
 DROP POLICY IF EXISTS "room_members_select" ON public.room_members;
-CREATE POLICY "room_members_select" ON public.room_members
-  FOR SELECT TO anon, authenticated
-  USING (EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.expires_at > now() AND r.status <> 'closed'));
-
 DROP POLICY IF EXISTS "room_game_config_select" ON public.room_game_config;
-CREATE POLICY "room_game_config_select" ON public.room_game_config
-  FOR SELECT TO anon, authenticated
-  USING (EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.expires_at > now() AND r.status <> 'closed'));
-
 DROP POLICY IF EXISTS "room_players_select" ON public.room_players;
-CREATE POLICY "room_players_select" ON public.room_players
-  FOR SELECT TO anon, authenticated
-  USING (EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.expires_at > now() AND r.status <> 'closed'));
-
 DROP POLICY IF EXISTS "room_events_select" ON public.room_events;
-CREATE POLICY "room_events_select" ON public.room_events
-  FOR SELECT TO anon, authenticated
-  USING (EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.expires_at > now() AND r.status <> 'closed'));
+
+-- Ensure no public table privileges remain for anon/authenticated
+REVOKE ALL ON public.rooms FROM anon, authenticated;
+REVOKE ALL ON public.room_secrets FROM anon, authenticated;
+REVOKE ALL ON public.room_pin_attempts FROM anon, authenticated;
+REVOKE ALL ON public.room_teams FROM anon, authenticated;
+REVOKE ALL ON public.room_members FROM anon, authenticated;
+REVOKE ALL ON public.room_game_config FROM anon, authenticated;
+REVOKE ALL ON public.room_players FROM anon, authenticated;
+REVOKE ALL ON public.room_events FROM anon, authenticated;
+
+-- Remove tables from supabase_realtime publication if previously added
+-- so no raw table rows are broadcast to unauthenticated subscribers.
+DO $$
+DECLARE
+  t text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    FOREACH t IN ARRAY ARRAY['rooms', 'room_teams', 'room_members', 'room_game_config', 'room_events']
+    LOOP
+      IF EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = t
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I', t);
+      END IF;
+    END LOOP;
+  END IF;
+END $$;
 
 -- =====================================================================
--- HELPER: Generate unique 6-char room code
+-- 3. INTERNAL HELPERS (NOT EXECUTABLE BY CLIENTS)
 -- =====================================================================
-CREATE OR REPLACE FUNCTION public.generate_playzone_room_code()
+
+CREATE OR REPLACE FUNCTION public._generate_playzone_room_code()
 RETURNS text
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   chars text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -183,11 +211,24 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public._hash_token(p_token text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT encode(extensions.digest(convert_to(trim(p_token), 'UTF8'), 'sha256'), 'hex');
+$$;
+
+REVOKE ALL ON FUNCTION public._generate_playzone_room_code() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._hash_token(text) FROM PUBLIC, anon, authenticated;
+
 -- =====================================================================
--- RPC 1: CREATE PLAYZONE ROOM (Atomic)
+-- 4. PUBLIC RPC 1: CREATE PLAYZONE ROOM
+-- Generates server-side 256-bit host token & 128-bit realtime secret.
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.create_playzone_room(
-  p_host_session_id text,
   p_host_display_name text,
   p_host_team_name text,
   p_game_type text,
@@ -201,88 +242,150 @@ CREATE OR REPLACE FUNCTION public.create_playzone_room(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_room_id uuid;
   v_room_code text;
+  v_raw_host_token text;
+  v_host_token_hash text;
+  v_realtime_secret text;
   v_has_pin boolean := (p_join_pin IS NOT NULL AND length(trim(p_join_pin)) > 0);
-  v_pin_hash text := CASE WHEN v_has_pin THEN encode(digest(trim(p_join_pin), 'sha256'), 'hex') ELSE NULL END;
+  v_pin_trimmed text := COALESCE(trim(p_join_pin), '');
+  v_pin_hash text;
   v_team jsonb;
   v_idx integer := 0;
   v_team_id uuid;
   v_host_team_id uuid := NULL;
-  v_starting_purse numeric(10,2) := COALESCE((p_config->>'startingPurse')::numeric, 100);
+  v_host_member_id uuid;
+  v_starting_purse numeric(10,2);
+  v_min_squad integer;
+  v_max_squad integer;
+  v_players_per_team integer;
+  v_match_lineup integer;
+  v_timer_duration integer;
   v_player jsonb;
   v_p_idx integer := 0;
+  v_team_name text;
+  v_team_color text;
+  v_player_name text;
+  v_base_price numeric(10,2);
+  v_rating numeric(10,2);
 BEGIN
-  IF p_host_session_id IS NULL OR length(trim(p_host_session_id)) = 0 THEN
-    RAISE EXCEPTION 'Host session ID is required';
+  -- Input validation (never silently alter user configuration)
+  IF p_host_display_name IS NULL OR length(trim(p_host_display_name)) < 1 OR length(trim(p_host_display_name)) > 32 THEN
+    RAISE EXCEPTION 'Host display name must be between 1 and 32 characters';
   END IF;
-  IF p_host_display_name IS NULL OR length(trim(p_host_display_name)) = 0 THEN
-    RAISE EXCEPTION 'Host display name is required';
-  END IF;
-  IF p_host_team_name IS NULL OR length(trim(p_host_team_name)) = 0 THEN
-    RAISE EXCEPTION 'Host team name is required';
+  IF p_host_team_name IS NULL OR length(trim(p_host_team_name)) < 1 OR length(trim(p_host_team_name)) > 40 THEN
+    RAISE EXCEPTION 'Host team name must be between 1 and 40 characters';
   END IF;
   IF p_game_type NOT IN ('auction', 'battle') THEN
     RAISE EXCEPTION 'Invalid game type';
   END IF;
+  IF p_max_teams IS NULL OR p_max_teams < 2 OR p_max_teams > 16 THEN
+    RAISE EXCEPTION 'Maximum teams must be between 2 and 16';
+  END IF;
+  IF v_has_pin AND (length(v_pin_trimmed) < 4 OR length(v_pin_trimmed) > 12) THEN
+    RAISE EXCEPTION 'Room PIN must be between 4 and 12 characters';
+  END IF;
 
-  v_room_code := public.generate_playzone_room_code();
+  IF jsonb_typeof(COALESCE(p_teams, '[]'::jsonb)) <> 'array' THEN
+    RAISE EXCEPTION 'Teams payload must be a JSON array';
+  END IF;
+  IF jsonb_array_length(COALESCE(p_teams, '[]'::jsonb)) < 2 OR jsonb_array_length(p_teams) > p_max_teams THEN
+    RAISE EXCEPTION 'Teams count must be between 2 and max_teams';
+  END IF;
+
+  IF jsonb_typeof(COALESCE(p_players, '[]'::jsonb)) <> 'array' THEN
+    RAISE EXCEPTION 'Players payload must be a JSON array';
+  END IF;
+  IF jsonb_array_length(COALESCE(p_players, '[]'::jsonb)) < 1 OR jsonb_array_length(p_players) > 500 THEN
+    RAISE EXCEPTION 'Imported player count must be between 1 and 500';
+  END IF;
+
+  v_starting_purse := COALESCE((p_config->>'startingPurse')::numeric, 100);
+  v_min_squad := COALESCE((p_config->>'minSquadSize')::integer, 1);
+  v_max_squad := COALESCE((p_config->>'maxSquadSize')::integer, 8);
+  v_players_per_team := COALESCE((p_config->>'playersPerTeam')::integer, 3);
+  v_match_lineup := COALESCE((p_config->>'matchLineupSize')::integer, 3);
+  v_timer_duration := COALESCE((p_config->>'timerDuration')::integer, 20);
+
+  IF v_starting_purse <= 0 OR v_starting_purse > 100000 THEN
+    RAISE EXCEPTION 'Starting purse must be between 0.01 and 100000';
+  END IF;
+  IF v_min_squad < 1 OR v_max_squad < v_min_squad OR v_max_squad > 50 THEN
+    RAISE EXCEPTION 'Invalid squad size configuration';
+  END IF;
+  IF v_players_per_team < 1 OR v_players_per_team > 25 OR v_match_lineup < 1 OR v_match_lineup > v_players_per_team THEN
+    RAISE EXCEPTION 'Invalid players-per-team or match lineup configuration';
+  END IF;
+  IF v_timer_duration < 5 OR v_timer_duration > 300 THEN
+    RAISE EXCEPTION 'Timer duration must be between 5 and 300 seconds';
+  END IF;
+
+  -- Generate server-side credentials
+  v_room_code := public._generate_playzone_room_code();
+  v_raw_host_token := encode(extensions.gen_random_bytes(32), 'hex');
+  v_host_token_hash := public._hash_token(v_raw_host_token);
+  v_realtime_secret := encode(extensions.gen_random_bytes(16), 'hex');
 
   INSERT INTO public.rooms (
-    room_code, game_type, status, host_session_id, host_display_name,
-    has_pin, allow_custom_teams, max_teams
+    room_code, game_type, status, host_token_hash, host_display_name,
+    realtime_secret, has_pin, allow_custom_teams, max_teams
   ) VALUES (
-    v_room_code, p_game_type, 'lobby', trim(p_host_session_id), trim(p_host_display_name),
-    v_has_pin, COALESCE(p_allow_custom_teams, false), GREATEST(2, LEAST(16, COALESCE(p_max_teams, 4)))
+    v_room_code, p_game_type, 'lobby', v_host_token_hash, trim(p_host_display_name),
+    v_realtime_secret, v_has_pin, COALESCE(p_allow_custom_teams, false), p_max_teams
   )
   RETURNING id INTO v_room_id;
 
   IF v_has_pin THEN
+    v_pin_hash := extensions.crypt(v_pin_trimmed, extensions.gen_salt('bf', 10));
     INSERT INTO public.room_secrets (room_id, join_pin_hash)
     VALUES (v_room_id, v_pin_hash);
   END IF;
 
   -- Insert teams
-  FOR v_team IN SELECT * FROM jsonb_array_elements(COALESCE(p_teams, '[]'::jsonb))
+  FOR v_team IN SELECT * FROM jsonb_array_elements(p_teams)
   LOOP
     v_idx := v_idx + 1;
+    v_team_name := trim(COALESCE(v_team->>'name', ''));
+    IF length(v_team_name) < 1 OR length(v_team_name) > 40 THEN
+      RAISE EXCEPTION 'Each team name must be between 1 and 40 characters';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM public.room_teams WHERE room_id = v_room_id AND lower(name) = lower(v_team_name)
+    ) THEN
+      RAISE EXCEPTION 'Duplicate team name: %', v_team_name;
+    END IF;
+
+    v_team_color := COALESCE(NULLIF(trim(v_team->>'color'), ''), '#45C4A1');
+    IF v_team_color !~ '^#[0-9A-Fa-f]{6}$' THEN
+      v_team_color := '#45C4A1';
+    END IF;
+
     INSERT INTO public.room_teams (
       room_id, team_index, name, color, starting_purse, remaining_purse, is_custom
     ) VALUES (
-      v_room_id,
-      v_idx,
-      trim(v_team->>'name'),
-      COALESCE(NULLIF(trim(v_team->>'color'), ''), '#45C4A1'),
-      COALESCE((v_team->>'startingPurse')::numeric, v_starting_purse),
-      COALESCE((v_team->>'startingPurse')::numeric, v_starting_purse),
-      false
+      v_room_id, v_idx, v_team_name, v_team_color, v_starting_purse, v_starting_purse, false
     )
     RETURNING id INTO v_team_id;
 
-    IF lower(trim(v_team->>'name')) = lower(trim(p_host_team_name)) THEN
+    IF lower(v_team_name) = lower(trim(p_host_team_name)) THEN
       v_host_team_id := v_team_id;
     END IF;
   END LOOP;
 
   IF v_host_team_id IS NULL THEN
-    v_idx := v_idx + 1;
-    INSERT INTO public.room_teams (
-      room_id, team_index, name, color, starting_purse, remaining_purse, is_custom
-    ) VALUES (
-      v_room_id, v_idx, trim(p_host_team_name), '#45C4A1', v_starting_purse, v_starting_purse, true
-    )
-    RETURNING id INTO v_host_team_id;
+    RAISE EXCEPTION 'Host team must match one of the configured teams';
   END IF;
 
   INSERT INTO public.room_members (
-    room_id, session_id, display_name, team_id, team_name, role, is_ready, connection_status
+    room_id, member_token_hash, display_name, team_id, team_name, role, is_ready, connection_status
   ) VALUES (
-    v_room_id, trim(p_host_session_id), trim(p_host_display_name), v_host_team_id,
+    v_room_id, v_host_token_hash, trim(p_host_display_name), v_host_team_id,
     trim(p_host_team_name), 'host', true, 'online'
-  );
+  )
+  RETURNING id INTO v_host_member_id;
 
   INSERT INTO public.room_game_config (
     room_id, game_type, starting_purse, min_squad_size, max_squad_size,
@@ -292,123 +395,237 @@ BEGIN
     v_room_id,
     p_game_type,
     v_starting_purse,
-    COALESCE((p_config->>'minSquadSize')::integer, 1),
-    COALESCE((p_config->>'maxSquadSize')::integer, 8),
-    COALESCE((p_config->>'playersPerTeam')::integer, 3),
-    COALESCE((p_config->>'matchLineupSize')::integer, 3),
-    COALESCE((p_config->>'timerDuration')::integer, 20),
+    v_min_squad,
+    v_max_squad,
+    v_players_per_team,
+    v_match_lineup,
+    v_timer_duration,
     COALESCE((p_config->>'shufflePlayers')::boolean, false),
     COALESCE((p_config->>'antiSelfBidding')::boolean, true),
     COALESCE(p_config, '{}'::jsonb)
   );
 
-  FOR v_player IN SELECT * FROM jsonb_array_elements(COALESCE(p_players, '[]'::jsonb))
+  FOR v_player IN SELECT * FROM jsonb_array_elements(p_players)
   LOOP
     v_p_idx := v_p_idx + 1;
+    v_player_name := trim(COALESCE(v_player->>'name', ''));
+    IF length(v_player_name) < 1 OR length(v_player_name) > 80 THEN
+      RAISE EXCEPTION 'Player #% has invalid name', v_p_idx;
+    END IF;
+    v_base_price := COALESCE((v_player->>'basePrice')::numeric, 1);
+    IF v_base_price <= 0 OR v_base_price > 10000 THEN
+      RAISE EXCEPTION 'Player "%" has invalid base price', v_player_name;
+    END IF;
+    v_rating := CASE
+      WHEN (v_player->>'rating') IS NOT NULL AND length(trim(v_player->>'rating')) > 0
+      THEN (v_player->>'rating')::numeric
+      ELSE NULL
+    END;
+    IF v_rating IS NOT NULL AND (v_rating < 0 OR v_rating > 1000) THEN
+      RAISE EXCEPTION 'Player "%" has invalid rating', v_player_name;
+    END IF;
+
     INSERT INTO public.room_players (
       room_id, player_order, external_id, name, role, category, base_price, rating, metadata
     ) VALUES (
       v_room_id,
       v_p_idx,
-      COALESCE(v_player->>'id', 'p_' || v_p_idx),
-      trim(v_player->>'name'),
+      COALESCE(NULLIF(trim(v_player->>'id'), ''), 'p_' || v_p_idx),
+      v_player_name,
       v_player->>'role',
       v_player->>'category',
-      COALESCE((v_player->>'basePrice')::numeric, 1),
-      CASE WHEN (v_player->>'rating') IS NOT NULL AND (v_player->>'rating') <> '' THEN (v_player->>'rating')::numeric ELSE NULL END,
+      v_base_price,
+      v_rating,
       v_player - 'id' - 'name' - 'role' - 'category' - 'basePrice' - 'rating'
     );
   END LOOP;
 
-  INSERT INTO public.room_events (room_id, actor_session_id, event_type, payload)
+  INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
   VALUES (
     v_room_id,
-    trim(p_host_session_id),
+    v_host_member_id,
     'room_created',
     jsonb_build_object('host', trim(p_host_display_name), 'gameType', p_game_type, 'playerCount', v_p_idx)
   );
 
   RETURN jsonb_build_object(
     'roomId', v_room_id,
-    'roomCode', v_room_code
+    'roomCode', v_room_code,
+    'memberId', v_host_member_id,
+    'memberToken', v_raw_host_token
   );
 END;
 $$;
 
 -- =====================================================================
--- RPC 2: JOIN PLAYZONE ROOM
+-- PUBLIC RPC 2: GET ROOM PREVIEW (Safe Pre-Join Lookup)
+-- Never exposes host_token_hash, member tokens, member names, players, or config.
 -- =====================================================================
-CREATE OR REPLACE FUNCTION public.join_playzone_room(
-  p_room_code text,
-  p_session_id text,
-  p_display_name text,
-  p_team_name text,
-  p_team_id uuid DEFAULT NULL,
-  p_pin text DEFAULT NULL
+CREATE OR REPLACE FUNCTION public.get_room_preview(
+  p_room_code text
 )
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_room public.rooms%ROWTYPE;
-  v_pin_hash text;
-  v_existing_member public.room_members%ROWTYPE;
-  v_target_team public.room_teams%ROWTYPE;
-  v_team_id uuid;
-  v_team_name text;
-  v_team_count integer;
-  v_starting_purse numeric(10,2);
-  v_member_id uuid;
+  v_member_count integer;
+  v_teams jsonb;
 BEGIN
-  IF p_session_id IS NULL OR length(trim(p_session_id)) = 0 THEN
-    RAISE EXCEPTION 'Session ID is required';
+  IF p_room_code IS NULL OR length(trim(p_room_code)) < 4 THEN
+    RETURN NULL;
   END IF;
 
   SELECT * INTO v_room
   FROM public.rooms
   WHERE upper(room_code) = upper(trim(p_room_code))
-    AND expires_at > now();
+    AND expires_at > now()
+    AND status <> 'closed';
 
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'Room not found or expired';
+    RETURN NULL;
   END IF;
 
-  IF v_room.status = 'closed' THEN
-    RAISE EXCEPTION 'This room has been closed by the host';
+  SELECT count(*) INTO v_member_count FROM public.room_members WHERE room_id = v_room.id;
+
+  SELECT COALESCE(jsonb_agg(
+    jsonb_build_object(
+      'id', t.id,
+      'name', t.name,
+      'color', t.color,
+      'isClaimed', EXISTS (SELECT 1 FROM public.room_members m WHERE m.room_id = v_room.id AND m.team_id = t.id)
+    )
+    ORDER BY t.team_index ASC
+  ), '[]'::jsonb)
+  INTO v_teams
+  FROM public.room_teams t
+  WHERE t.room_id = v_room.id;
+
+  RETURN jsonb_build_object(
+    'roomCode', v_room.room_code,
+    'gameType', v_room.game_type,
+    'status', v_room.status,
+    'hostDisplayName', v_room.host_display_name,
+    'hasPin', v_room.has_pin,
+    'allowCustomTeams', v_room.allow_custom_teams,
+    'maxTeams', v_room.max_teams,
+    'memberCount', v_member_count,
+    'teams', v_teams
+  );
+END;
+$$;
+
+-- =====================================================================
+-- PUBLIC RPC 3: JOIN PLAYZONE ROOM (or Reconnect with Member Token)
+-- Issues a server-side 256-bit member token on first join.
+-- Enforces server-side PIN rate limiting (5 failures -> 15m lockout).
+-- =====================================================================
+CREATE OR REPLACE FUNCTION public.join_playzone_room(
+  p_room_code text,
+  p_display_name text DEFAULT NULL,
+  p_team_name text DEFAULT NULL,
+  p_team_id uuid DEFAULT NULL,
+  p_pin text DEFAULT NULL,
+  p_existing_token text DEFAULT NULL,
+  p_client_fingerprint text DEFAULT 'default'
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_room public.rooms%ROWTYPE;
+  v_existing_token_hash text;
+  v_existing_member public.room_members%ROWTYPE;
+  v_pin_hash text;
+  v_attempt public.room_pin_attempts%ROWTYPE;
+  v_attempt_key text := COALESCE(NULLIF(trim(p_client_fingerprint), ''), 'default');
+  v_target_team public.room_teams%ROWTYPE;
+  v_team_id uuid;
+  v_team_name text;
+  v_team_count integer;
+  v_starting_purse numeric(10,2);
+  v_raw_member_token text;
+  v_member_token_hash text;
+  v_member_id uuid;
+BEGIN
+  SELECT * INTO v_room
+  FROM public.rooms
+  WHERE upper(room_code) = upper(trim(COALESCE(p_room_code, '')))
+    AND expires_at > now()
+    AND status <> 'closed';
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Room not found, closed, or expired';
   END IF;
 
-  SELECT * INTO v_existing_member
-  FROM public.room_members
-  WHERE room_id = v_room.id AND session_id = trim(p_session_id);
+  -- Check reconnection via existing server-issued token
+  IF p_existing_token IS NOT NULL AND length(trim(p_existing_token)) >= 32 THEN
+    v_existing_token_hash := public._hash_token(p_existing_token);
+    SELECT * INTO v_existing_member
+    FROM public.room_members
+    WHERE room_id = v_room.id AND member_token_hash = v_existing_token_hash;
 
-  IF FOUND THEN
-    UPDATE public.room_members
-    SET connection_status = 'online', last_seen_at = now()
-    WHERE id = v_existing_member.id;
+    IF FOUND THEN
+      UPDATE public.room_members
+      SET connection_status = 'online', last_seen_at = now()
+      WHERE id = v_existing_member.id;
 
-    RETURN jsonb_build_object(
-      'roomId', v_room.id,
-      'roomCode', v_room.room_code,
-      'memberId', v_existing_member.id,
-      'reconnected', true
-    );
+      RETURN jsonb_build_object(
+        'roomId', v_room.id,
+        'roomCode', v_room.room_code,
+        'memberId', v_existing_member.id,
+        'memberToken', trim(p_existing_token),
+        'reconnected', true
+      );
+    END IF;
   END IF;
 
   IF v_room.status <> 'lobby' THEN
     RAISE EXCEPTION 'Game has already started in this room';
   END IF;
 
+  -- PIN verification with server-side rate limiting
   IF v_room.has_pin THEN
-    SELECT join_pin_hash INTO v_pin_hash FROM public.room_secrets WHERE room_id = v_room.id;
-    IF p_pin IS NULL OR v_pin_hash IS NULL OR encode(digest(trim(p_pin), 'sha256'), 'hex') <> v_pin_hash THEN
-      RAISE EXCEPTION 'Invalid room PIN';
+    SELECT * INTO v_attempt
+    FROM public.room_pin_attempts
+    WHERE room_id = v_room.id AND attempt_key = v_attempt_key;
+
+    IF FOUND AND v_attempt.locked_until IS NOT NULL AND v_attempt.locked_until > now() THEN
+      RAISE EXCEPTION 'Too many failed PIN attempts. Please try again later.';
     END IF;
+
+    SELECT join_pin_hash INTO v_pin_hash FROM public.room_secrets WHERE room_id = v_room.id;
+
+    IF p_pin IS NULL OR length(trim(p_pin)) = 0 OR v_pin_hash IS NULL
+       OR extensions.crypt(trim(p_pin), v_pin_hash) <> v_pin_hash THEN
+      INSERT INTO public.room_pin_attempts (room_id, attempt_key, failed_attempts, locked_until, last_attempt_at)
+      VALUES (v_room.id, v_attempt_key, 1, NULL, now())
+      ON CONFLICT (room_id, attempt_key) DO UPDATE
+      SET
+        failed_attempts = CASE
+          WHEN public.room_pin_attempts.last_attempt_at < now() - interval '15 minutes' THEN 1
+          ELSE public.room_pin_attempts.failed_attempts + 1
+        END,
+        locked_until = CASE
+          WHEN (CASE WHEN public.room_pin_attempts.last_attempt_at < now() - interval '15 minutes' THEN 1 ELSE public.room_pin_attempts.failed_attempts + 1 END) >= 5
+          THEN now() + interval '15 minutes'
+          ELSE NULL
+        END,
+        last_attempt_at = now();
+
+      RAISE EXCEPTION 'Unable to join room with provided credentials';
+    END IF;
+
+    -- Reset failed attempts on valid PIN
+    DELETE FROM public.room_pin_attempts WHERE room_id = v_room.id AND attempt_key = v_attempt_key;
   END IF;
 
-  IF p_display_name IS NULL OR length(trim(p_display_name)) = 0 THEN
-    RAISE EXCEPTION 'Display name is required';
+  IF p_display_name IS NULL OR length(trim(p_display_name)) < 1 OR length(trim(p_display_name)) > 32 THEN
+    RAISE EXCEPTION 'Display name must be between 1 and 32 characters';
   END IF;
 
   IF EXISTS (
@@ -437,8 +654,8 @@ BEGIN
     v_team_id := v_target_team.id;
     v_team_name := v_target_team.name;
   ELSE
-    IF p_team_name IS NULL OR length(trim(p_team_name)) = 0 THEN
-      RAISE EXCEPTION 'Team name is required';
+    IF p_team_name IS NULL OR length(trim(p_team_name)) < 1 OR length(trim(p_team_name)) > 40 THEN
+      RAISE EXCEPTION 'Team name must be between 1 and 40 characters';
     END IF;
 
     SELECT * INTO v_target_team
@@ -475,17 +692,21 @@ BEGIN
     END IF;
   END IF;
 
+  -- Issue server-side opaque 256-bit token
+  v_raw_member_token := encode(extensions.gen_random_bytes(32), 'hex');
+  v_member_token_hash := public._hash_token(v_raw_member_token);
+
   INSERT INTO public.room_members (
-    room_id, session_id, display_name, team_id, team_name, role, is_ready, connection_status
+    room_id, member_token_hash, display_name, team_id, team_name, role, is_ready, connection_status
   ) VALUES (
-    v_room.id, trim(p_session_id), trim(p_display_name), v_team_id, v_team_name, 'player', false, 'online'
+    v_room.id, v_member_token_hash, trim(p_display_name), v_team_id, v_team_name, 'player', false, 'online'
   )
   RETURNING id INTO v_member_id;
 
-  INSERT INTO public.room_events (room_id, actor_session_id, event_type, payload)
+  INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
   VALUES (
     v_room.id,
-    trim(p_session_id),
+    v_member_id,
     'member_joined',
     jsonb_build_object('displayName', trim(p_display_name), 'teamName', v_team_name)
   );
@@ -494,17 +715,154 @@ BEGIN
     'roomId', v_room.id,
     'roomCode', v_room.room_code,
     'memberId', v_member_id,
+    'memberToken', v_raw_member_token,
     'reconnected', false
   );
 END;
 $$;
 
 -- =====================================================================
--- RPC 3: PARTICIPANT UPDATE OWN PROFILE / READY STATUS
+-- PUBLIC RPC 4: GET AUTHENTICATED ROOM SNAPSHOT
+-- Only authorized room members (with valid memberToken) can call this.
+-- Never exposes token hashes, PIN hashes, or active-game player ratings.
+-- =====================================================================
+CREATE OR REPLACE FUNCTION public.get_room_snapshot(
+  p_room_code text,
+  p_member_token text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_room public.rooms%ROWTYPE;
+  v_token_hash text;
+  v_caller public.room_members%ROWTYPE;
+  v_teams jsonb;
+  v_members jsonb;
+  v_config jsonb;
+  v_players jsonb;
+  v_events jsonb;
+BEGIN
+  IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
+    RAISE EXCEPTION 'Unauthorized: valid room session token required';
+  END IF;
+
+  SELECT * INTO v_room
+  FROM public.rooms
+  WHERE upper(room_code) = upper(trim(COALESCE(p_room_code, '')))
+    AND expires_at > now();
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Room not found or expired';
+  END IF;
+
+  v_token_hash := public._hash_token(p_member_token);
+
+  SELECT * INTO v_caller
+  FROM public.room_members
+  WHERE room_id = v_room.id AND member_token_hash = v_token_hash;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Unauthorized: you are not a member of this room';
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.team_index ASC), '[]'::jsonb)
+  INTO v_teams
+  FROM public.room_teams t
+  WHERE t.room_id = v_room.id;
+
+  SELECT COALESCE(jsonb_agg(
+    jsonb_build_object(
+      'id', m.id,
+      'room_id', m.room_id,
+      'display_name', m.display_name,
+      'team_id', m.team_id,
+      'team_name', m.team_name,
+      'role', m.role,
+      'is_ready', m.is_ready,
+      'connection_status', m.connection_status,
+      'last_seen_at', m.last_seen_at,
+      'joined_at', m.joined_at,
+      'is_self', (m.id = v_caller.id)
+    )
+    ORDER BY m.joined_at ASC
+  ), '[]'::jsonb)
+  INTO v_members
+  FROM public.room_members m
+  WHERE m.room_id = v_room.id;
+
+  SELECT to_jsonb(c)
+  INTO v_config
+  FROM public.room_game_config c
+  WHERE c.room_id = v_room.id;
+
+  -- Conceal ratings until room is completed
+  SELECT COALESCE(jsonb_agg(
+    jsonb_build_object(
+      'id', p.id,
+      'room_id', p.room_id,
+      'player_order', p.player_order,
+      'external_id', p.external_id,
+      'name', p.name,
+      'role', p.role,
+      'category', p.category,
+      'base_price', p.base_price,
+      'rating', CASE WHEN v_room.status = 'completed' THEN p.rating ELSE NULL END,
+      'metadata', p.metadata,
+      'status', p.status,
+      'sold_to_team_id', p.sold_to_team_id,
+      'sold_price', p.sold_price
+    )
+    ORDER BY p.player_order ASC
+  ), '[]'::jsonb)
+  INTO v_players
+  FROM public.room_players p
+  WHERE p.room_id = v_room.id;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY e.created_at DESC), '[]'::jsonb)
+  INTO v_events
+  FROM (
+    SELECT id, room_id, actor_member_id, event_type, payload, created_at
+    FROM public.room_events
+    WHERE room_id = v_room.id
+    ORDER BY created_at DESC
+    LIMIT 25
+  ) e;
+
+  RETURN jsonb_build_object(
+    'room', jsonb_build_object(
+      'id', v_room.id,
+      'room_code', v_room.room_code,
+      'game_type', v_room.game_type,
+      'status', v_room.status,
+      'host_display_name', v_room.host_display_name,
+      'has_pin', v_room.has_pin,
+      'allow_custom_teams', v_room.allow_custom_teams,
+      'max_teams', v_room.max_teams,
+      'expires_at', v_room.expires_at,
+      'created_at', v_room.created_at,
+      'updated_at', v_room.updated_at,
+      'is_host', (v_room.host_token_hash = v_token_hash AND v_caller.role = 'host'),
+      'realtime_topic', 'playzone_room_' || v_room.id || '_' || v_room.realtime_secret
+    ),
+    'currentMemberId', v_caller.id,
+    'teams', v_teams,
+    'members', v_members,
+    'config', v_config,
+    'players', v_players,
+    'events', v_events
+  );
+END;
+$$;
+
+-- =====================================================================
+-- PUBLIC RPC 5: PARTICIPANT UPDATE OWN PROFILE / READY STATUS
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.update_room_member_state(
   p_room_id uuid,
-  p_session_id text,
+  p_member_token text,
   p_display_name text DEFAULT NULL,
   p_team_id uuid DEFAULT NULL,
   p_is_ready boolean DEFAULT NULL,
@@ -513,22 +871,32 @@ CREATE OR REPLACE FUNCTION public.update_room_member_state(
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_room public.rooms%ROWTYPE;
+  v_token_hash text;
   v_member public.room_members%ROWTYPE;
   v_team public.room_teams%ROWTYPE;
 BEGIN
+  IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
+    RAISE EXCEPTION 'Unauthorized: valid session token required';
+  END IF;
+
   SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id;
   IF NOT FOUND OR v_room.expires_at <= now() OR v_room.status = 'closed' THEN
     RAISE EXCEPTION 'Room not found, closed, or expired';
   END IF;
 
-  SELECT * INTO v_member FROM public.room_members WHERE room_id = p_room_id AND session_id = trim(p_session_id);
-  IF NOT FOUND THEN RAISE EXCEPTION 'Not a member of this room'; END IF;
+  v_token_hash := public._hash_token(p_member_token);
 
-  IF p_display_name IS NOT NULL AND length(trim(p_display_name)) > 0 THEN
+  SELECT * INTO v_member FROM public.room_members WHERE room_id = p_room_id AND member_token_hash = v_token_hash;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Unauthorized: not a member of this room'; END IF;
+
+  IF p_display_name IS NOT NULL THEN
+    IF length(trim(p_display_name)) < 1 OR length(trim(p_display_name)) > 32 THEN
+      RAISE EXCEPTION 'Display name must be between 1 and 32 characters';
+    END IF;
     IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot change display name after game starts'; END IF;
     IF EXISTS (
       SELECT 1 FROM public.room_members
@@ -553,6 +921,7 @@ BEGIN
   END IF;
 
   IF p_is_ready IS NOT NULL THEN
+    IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot change ready status after game starts'; END IF;
     UPDATE public.room_members SET is_ready = p_is_ready WHERE id = v_member.id;
   END IF;
 
@@ -565,39 +934,54 @@ END;
 $$;
 
 -- =====================================================================
--- RPC 4: PARTICIPANT LEAVE ROOM
+-- PUBLIC RPC 6: PARTICIPANT LEAVE ROOM
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.leave_playzone_room(
   p_room_id uuid,
-  p_session_id text
+  p_member_token text
 )
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
+  v_room public.rooms%ROWTYPE;
+  v_token_hash text;
   v_member public.room_members%ROWTYPE;
 BEGIN
-  SELECT * INTO v_member FROM public.room_members WHERE room_id = p_room_id AND session_id = trim(p_session_id);
-  IF NOT FOUND THEN RETURN; END IF;
+  IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
+    RAISE EXCEPTION 'Unauthorized: valid session token required';
+  END IF;
+
+  SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id;
+  IF NOT FOUND OR v_room.expires_at <= now() OR v_room.status = 'closed' THEN
+    RAISE EXCEPTION 'Room not found, closed, or expired';
+  END IF;
+
+  v_token_hash := public._hash_token(p_member_token);
+
+  SELECT * INTO v_member FROM public.room_members WHERE room_id = p_room_id AND member_token_hash = v_token_hash;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Unauthorized: not a member of this room'; END IF;
+
   IF v_member.role = 'host' THEN
     RAISE EXCEPTION 'Host cannot leave without closing the room';
   END IF;
 
   DELETE FROM public.room_members WHERE id = v_member.id;
 
-  INSERT INTO public.room_events (room_id, actor_session_id, event_type, payload)
-  VALUES (p_room_id, trim(p_session_id), 'member_left', jsonb_build_object('displayName', v_member.display_name));
+  INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+  VALUES (p_room_id, NULL, 'member_left', jsonb_build_object('displayName', v_member.display_name));
 END;
 $$;
 
 -- =====================================================================
--- RPC 5: HOST ACTIONS (Remove member, Assign team, Start game, Close room)
+-- PUBLIC RPC 7: HOST ACTIONS
+-- Rejects closed, completed, and expired rooms before any action.
 -- =====================================================================
 CREATE OR REPLACE FUNCTION public.host_manage_room(
   p_room_id uuid,
-  p_host_session_id text,
+  p_member_token text,
   p_action text,
   p_target_member_id uuid DEFAULT NULL,
   p_team_id uuid DEFAULT NULL
@@ -605,33 +989,54 @@ CREATE OR REPLACE FUNCTION public.host_manage_room(
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_room public.rooms%ROWTYPE;
+  v_token_hash text;
+  v_host_member public.room_members%ROWTYPE;
   v_member_count integer;
   v_target_member public.room_members%ROWTYPE;
   v_team public.room_teams%ROWTYPE;
 BEGIN
+  IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
+    RAISE EXCEPTION 'Unauthorized: valid host token required';
+  END IF;
+
   SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id;
   IF NOT FOUND OR v_room.expires_at <= now() THEN
     RAISE EXCEPTION 'Room not found or expired';
   END IF;
+  IF v_room.status IN ('closed', 'completed') THEN
+    RAISE EXCEPTION 'Cannot manage a closed or completed room';
+  END IF;
 
-  IF v_room.host_session_id <> trim(p_host_session_id) THEN
+  v_token_hash := public._hash_token(p_member_token);
+
+  IF v_room.host_token_hash <> v_token_hash THEN
     RAISE EXCEPTION 'Unauthorized: only the room host can perform this action';
   END IF;
 
+  SELECT * INTO v_host_member
+  FROM public.room_members
+  WHERE room_id = p_room_id AND member_token_hash = v_token_hash AND role = 'host';
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Unauthorized: host membership not found';
+  END IF;
+
   IF p_action = 'remove_member' THEN
+    IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot remove participants after game starts'; END IF;
     SELECT * INTO v_target_member FROM public.room_members WHERE id = p_target_member_id AND room_id = p_room_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Participant not found'; END IF;
     IF v_target_member.role = 'host' THEN RAISE EXCEPTION 'Cannot remove host'; END IF;
 
     DELETE FROM public.room_members WHERE id = v_target_member.id;
-    INSERT INTO public.room_events (room_id, actor_session_id, event_type, payload)
-    VALUES (p_room_id, trim(p_host_session_id), 'member_removed', jsonb_build_object('displayName', v_target_member.display_name));
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_host_member.id, 'member_removed', jsonb_build_object('displayName', v_target_member.display_name));
 
   ELSIF p_action = 'assign_team' THEN
+    IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot reassign teams after game starts'; END IF;
     SELECT * INTO v_target_member FROM public.room_members WHERE id = p_target_member_id AND room_id = p_room_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Participant not found'; END IF;
     SELECT * INTO v_team FROM public.room_teams WHERE id = p_team_id AND room_id = p_room_id;
@@ -651,13 +1056,13 @@ BEGIN
       RAISE EXCEPTION 'At least 2 participants are required to start the game';
     END IF;
     UPDATE public.rooms SET status = 'in_progress', updated_at = now() WHERE id = p_room_id;
-    INSERT INTO public.room_events (room_id, actor_session_id, event_type, payload)
-    VALUES (p_room_id, trim(p_host_session_id), 'game_started', jsonb_build_object('memberCount', v_member_count));
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_host_member.id, 'game_started', jsonb_build_object('memberCount', v_member_count));
 
   ELSIF p_action = 'close_room' THEN
     UPDATE public.rooms SET status = 'closed', updated_at = now() WHERE id = p_room_id;
-    INSERT INTO public.room_events (room_id, actor_session_id, event_type, payload)
-    VALUES (p_room_id, trim(p_host_session_id), 'room_closed', '{}'::jsonb);
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_host_member.id, 'room_closed', '{}'::jsonb);
 
   ELSE
     RAISE EXCEPTION 'Unknown host action: %', p_action;
@@ -665,27 +1070,19 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.generate_playzone_room_code() TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.create_playzone_room(text, text, text, text, integer, boolean, text, jsonb, jsonb, jsonb) TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.join_playzone_room(text, text, text, text, uuid, text) TO anon, authenticated;
+-- Grant EXECUTE ONLY on the exact public RPCs
+REVOKE ALL ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_room_preview(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_room_snapshot(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.leave_playzone_room(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_room_preview(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_room_snapshot(text, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.leave_playzone_room(uuid, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) TO anon, authenticated;
-
--- Enable Supabase Realtime idempotently per table
-DO $$
-DECLARE
-  t text;
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    FOREACH t IN ARRAY ARRAY['rooms', 'room_teams', 'room_members', 'room_game_config', 'room_events']
-    LOOP
-      IF NOT EXISTS (
-        SELECT 1 FROM pg_publication_tables
-        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = t
-      ) THEN
-        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
-      END IF;
-    END LOOP;
-  END IF;
-END $$;

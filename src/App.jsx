@@ -28,7 +28,7 @@ import { RoomLobby } from './components/rooms/RoomLobby';
 import {
   extractRoomCodeFromUrl,
   fetchRoomSnapshot,
-  getOrCreateSessionId,
+  getMemberToken,
   saveActiveRoomCode,
   syncUrlRoomCode,
 } from './services/roomService';
@@ -319,16 +319,16 @@ export function AppContent() {
     const urlCode = extractRoomCodeFromUrl();
     if (!urlCode) return;
 
-    const sessionId = getOrCreateSessionId();
+    const existingToken = getMemberToken(urlCode);
+    if (!existingToken) {
+      setPendingJoinCode(urlCode);
+      setPlatformMode('join-room');
+      return;
+    }
+
     fetchRoomSnapshot(urlCode)
       .then((snapshot) => {
-        if (!snapshot) {
-          setPendingJoinCode(urlCode);
-          setPlatformMode('join-room');
-          return;
-        }
-        const isAlreadyMember = snapshot.members.some((m) => m.session_id === sessionId);
-        if (isAlreadyMember) {
+        if (snapshot && snapshot.room?.status !== 'closed') {
           setActiveRoomCode(urlCode);
           setPlatformMode('room-lobby');
         } else {

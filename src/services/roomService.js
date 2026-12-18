@@ -1,10 +1,8 @@
 import { supabase } from '../lib/supabaseClient';
 
-const SESSION_ID_KEY = 'playzone_session_id';
 const ACTIVE_ROOM_CODE_KEY = 'playzone_active_room_code';
-
-const SAFE_ROOM_COLUMNS =
-  'id, room_code, game_type, status, host_session_id, host_display_name, has_pin, allow_custom_teams, max_teams, expires_at, created_at, updated_at';
+const CLIENT_FINGERPRINT_KEY = 'playzone_client_fp';
+const tokenStorageKey = (roomCode) => `playzone_room_token_${String(roomCode || '').trim().toUpperCase()}`;
 
 function ensureSupabase() {
   if (!supabase) {
@@ -30,24 +28,40 @@ function formatSupabaseError(error, fallbackMsg = 'Room operation failed') {
   return new Error(msg);
 }
 
-/**
- * Persistent anonymous browser session ID used to identify host & participants
- * without requiring account sign-up.
- */
-export function getOrCreateSessionId() {
+export function getClientFingerprint() {
   try {
-    let existing = localStorage.getItem(SESSION_ID_KEY);
-    if (existing && existing.trim().length >= 8) {
-      return existing;
-    }
-    const generated =
+    let fp = localStorage.getItem(CLIENT_FINGERPRINT_KEY);
+    if (fp && fp.length >= 8) return fp;
+    fp =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
-        : `pz_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-    localStorage.setItem(SESSION_ID_KEY, generated);
-    return generated;
+        : `fp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(CLIENT_FINGERPRINT_KEY, fp);
+    return fp;
   } catch {
-    return `pz_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+    return 'default';
+  }
+}
+
+export function getMemberToken(roomCode) {
+  try {
+    if (!roomCode) return null;
+    return localStorage.getItem(tokenStorageKey(roomCode)) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveMemberToken(roomCode, token) {
+  try {
+    if (!roomCode) return;
+    if (token) {
+      localStorage.setItem(tokenStorageKey(roomCode), token);
+    } else {
+      localStorage.removeItem(tokenStorageKey(roomCode));
+    }
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -114,6 +128,7 @@ export function syncUrlRoomCode(roomCode) {
 
 /**
  * Create an Auction or Battle multiplayer room atomically in Supabase.
+ * Receives a server-issued 256-bit host memberToken.
  */
 export async function createRoom({
   hostDisplayName,
@@ -127,10 +142,8 @@ export async function createRoom({
   players = [],
 }) {
   const client = ensureSupabase();
-  const sessionId = getOrCreateSessionId();
 
   const { data, error } = await client.rpc('create_playzone_room', {
-    p_host_session_id: sessionId,
     p_host_display_name: hostDisplayName,
     p_host_team_name: hostTeamName,
     p_game_type: gameType,
@@ -146,101 +159,94 @@ export async function createRoom({
     throw formatSupabaseError(error, 'Failed to create room');
   }
 
+  saveMemberToken(data.roomCode, data.memberToken);
   saveActiveRoomCode(data.roomCode);
   syncUrlRoomCode(data.roomCode);
 
   return {
     roomId: data.roomId,
     roomCode: data.roomCode,
+    memberId: data.memberId,
     inviteUrl: buildRoomInviteUrl(data.roomCode),
-    sessionId,
   };
 }
 
 /**
- * Fetch full room bundle by room code (room, teams, members, config, players, events).
+ * Safe pre-join preview lookup (does not expose member list, config, players, or secrets).
  */
-export async function fetchRoomSnapshot(roomCode) {
+export async function fetchRoomPreview(roomCode) {
   const client = ensureSupabase();
   const normalized = String(roomCode || '').trim().toUpperCase();
   if (!normalized) {
     throw new Error('Room code is required');
   }
 
-  const { data: room, error: roomError } = await client
-    .from('rooms')
-    .select(SAFE_ROOM_COLUMNS)
-    .eq('room_code', normalized)
-    .maybeSingle();
+  const { data, error } = await client.rpc('get_room_preview', {
+    p_room_code: normalized,
+  });
 
-  if (roomError) {
-    throw formatSupabaseError(roomError, 'Failed to look up room');
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to look up room');
   }
 
-  if (!room) {
-    return null;
-  }
-
-  const [teamsRes, membersRes, configRes, playersRes, eventsRes] = await Promise.all([
-    client.from('room_teams').select('*').eq('room_id', room.id).order('team_index', { ascending: true }),
-    client.from('room_members').select('*').eq('room_id', room.id).order('joined_at', { ascending: true }),
-    client.from('room_game_config').select('*').eq('room_id', room.id).maybeSingle(),
-    client
-      .from('room_players')
-      .select('id, room_id, player_order, external_id, name, role, category, base_price, metadata, status, sold_to_team_id, sold_price')
-      .eq('room_id', room.id)
-      .order('player_order', { ascending: true }),
-    client
-      .from('room_events')
-      .select('*')
-      .eq('room_id', room.id)
-      .order('created_at', { ascending: false })
-      .limit(25),
-  ]);
-
-  if (teamsRes.error) throw formatSupabaseError(teamsRes.error);
-  if (membersRes.error) throw formatSupabaseError(membersRes.error);
-  if (configRes.error) throw formatSupabaseError(configRes.error);
-  if (playersRes.error) throw formatSupabaseError(playersRes.error);
-  if (eventsRes.error) throw formatSupabaseError(eventsRes.error);
-
-  return {
-    room,
-    teams: teamsRes.data || [],
-    members: membersRes.data || [],
-    config: configRes.data || null,
-    players: playersRes.data || [],
-    events: eventsRes.data || [],
-  };
+  return data || null;
 }
 
 /**
- * Join a room (or reconnect if session_id already belongs to the room).
+ * Authenticated room snapshot retrieval (requires valid server-issued memberToken).
+ */
+export async function fetchRoomSnapshot(roomCode) {
+  const client = ensureSupabase();
+  const normalized = String(roomCode || '').trim().toUpperCase();
+  const memberToken = getMemberToken(normalized);
+
+  if (!normalized || !memberToken) {
+    return null;
+  }
+
+  const { data, error } = await client.rpc('get_room_snapshot', {
+    p_room_code: normalized,
+    p_member_token: memberToken,
+  });
+
+  if (error) {
+    throw formatSupabaseError(error, 'Failed to load room snapshot');
+  }
+
+  return data || null;
+}
+
+/**
+ * Join a room (or reconnect using stored server-issued memberToken).
  */
 export async function joinRoom({
   roomCode,
-  displayName,
-  teamName,
+  displayName = null,
+  teamName = null,
   teamId = null,
   pin = null,
 }) {
   const client = ensureSupabase();
-  const sessionId = getOrCreateSessionId();
   const normalized = String(roomCode || '').trim().toUpperCase();
+  const existingToken = getMemberToken(normalized);
 
   const { data, error } = await client.rpc('join_playzone_room', {
     p_room_code: normalized,
-    p_session_id: sessionId,
     p_display_name: displayName,
-    p_team_name: teamName || '',
+    p_team_name: teamName || null,
     p_team_id: teamId || null,
     p_pin: pin ? String(pin).trim() : null,
+    p_existing_token: existingToken,
+    p_client_fingerprint: getClientFingerprint(),
   });
 
   if (error) {
     throw formatSupabaseError(error, 'Unable to join room');
   }
 
+  if (data.memberToken) {
+    saveMemberToken(data.roomCode, data.memberToken);
+  }
   saveActiveRoomCode(data.roomCode);
   syncUrlRoomCode(data.roomCode);
 
@@ -249,17 +255,17 @@ export async function joinRoom({
     roomCode: data.roomCode,
     memberId: data.memberId,
     reconnected: Boolean(data.reconnected),
-    sessionId,
   };
 }
 
-export async function updateMemberState(roomId, updates = {}) {
+export async function updateMemberState(roomId, roomCode, updates = {}) {
   const client = ensureSupabase();
-  const sessionId = getOrCreateSessionId();
+  const memberToken = getMemberToken(roomCode);
+  if (!memberToken) throw new Error('Missing room session token');
 
   const { error } = await client.rpc('update_room_member_state', {
     p_room_id: roomId,
-    p_session_id: sessionId,
+    p_member_token: memberToken,
     p_display_name: updates.displayName ?? null,
     p_team_id: updates.teamId ?? null,
     p_is_ready: typeof updates.isReady === 'boolean' ? updates.isReady : null,
@@ -271,30 +277,32 @@ export async function updateMemberState(roomId, updates = {}) {
   }
 }
 
-export async function leaveRoom(roomId) {
+export async function leaveRoom(roomId, roomCode) {
   const client = ensureSupabase();
-  const sessionId = getOrCreateSessionId();
-
-  const { error } = await client.rpc('leave_playzone_room', {
-    p_room_id: roomId,
-    p_session_id: sessionId,
-  });
-
-  if (error) {
-    throw formatSupabaseError(error, 'Failed to leave room');
+  const memberToken = getMemberToken(roomCode);
+  if (memberToken) {
+    const { error } = await client.rpc('leave_playzone_room', {
+      p_room_id: roomId,
+      p_member_token: memberToken,
+    });
+    if (error) {
+      throw formatSupabaseError(error, 'Failed to leave room');
+    }
   }
 
+  saveMemberToken(roomCode, null);
   saveActiveRoomCode(null);
   syncUrlRoomCode(null);
 }
 
-export async function hostManageRoom(roomId, action, { targetMemberId = null, teamId = null } = {}) {
+export async function hostManageRoom(roomId, roomCode, action, { targetMemberId = null, teamId = null } = {}) {
   const client = ensureSupabase();
-  const sessionId = getOrCreateSessionId();
+  const memberToken = getMemberToken(roomCode);
+  if (!memberToken) throw new Error('Missing host session token');
 
   const { error } = await client.rpc('host_manage_room', {
     p_room_id: roomId,
-    p_host_session_id: sessionId,
+    p_member_token: memberToken,
     p_action: action,
     p_target_member_id: targetMemberId,
     p_team_id: teamId,
@@ -305,44 +313,29 @@ export async function hostManageRoom(roomId, action, { targetMemberId = null, te
   }
 
   if (action === 'close_room') {
+    saveMemberToken(roomCode, null);
     saveActiveRoomCode(null);
     syncUrlRoomCode(null);
   }
 }
 
 /**
- * Subscribe to real-time room updates + Presence for online/offline tracking.
+ * Subscribe to the server-issued secret room Realtime channel (Broadcast + Presence).
+ * Only authenticated room members receive `realtimeTopic` from `get_room_snapshot`.
  */
-export function subscribeToRoom(roomId, { onRoomUpdate, onPresenceSync }) {
+export function subscribeToRoom(realtimeTopic, memberId, { onRoomUpdate, onPresenceSync }) {
   const client = ensureSupabase();
-  const sessionId = getOrCreateSessionId();
 
   const channel = client
-    .channel(`playzone_room_${roomId}`, {
+    .channel(realtimeTopic, {
       config: {
-        presence: { key: sessionId },
+        broadcast: { self: false },
+        presence: { key: memberId },
       },
     })
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'rooms', filter: `id=eq.${roomId}` },
-      () => onRoomUpdate?.('rooms')
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'room_members', filter: `room_id=eq.${roomId}` },
-      () => onRoomUpdate?.('room_members')
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'room_teams', filter: `room_id=eq.${roomId}` },
-      () => onRoomUpdate?.('room_teams')
-    )
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'room_events', filter: `room_id=eq.${roomId}` },
-      () => onRoomUpdate?.('room_events')
-    )
+    .on('broadcast', { event: 'room_sync' }, () => {
+      onRoomUpdate?.();
+    })
     .on('presence', { event: 'sync' }, () => {
       const state = channel.presenceState();
       const onlineIds = new Set(Object.keys(state));
@@ -352,7 +345,7 @@ export function subscribeToRoom(roomId, { onRoomUpdate, onPresenceSync }) {
       if (status === 'SUBSCRIBED') {
         try {
           await channel.track({
-            session_id: sessionId,
+            member_id: memberId,
             online_at: new Date().toISOString(),
           });
         } catch {
@@ -361,11 +354,26 @@ export function subscribeToRoom(roomId, { onRoomUpdate, onPresenceSync }) {
       }
     });
 
-  return () => {
+  const notifyPeers = () => {
     try {
-      client.removeChannel(channel);
+      channel.send({
+        type: 'broadcast',
+        event: 'room_sync',
+        payload: { ts: Date.now() },
+      });
     } catch {
-      // Ignore cleanup errors
+      // Ignore broadcast send failures
     }
+  };
+
+  return {
+    notifyPeers,
+    unsubscribe: () => {
+      try {
+        client.removeChannel(channel);
+      } catch {
+        // Ignore cleanup errors
+      }
+    },
   };
 }

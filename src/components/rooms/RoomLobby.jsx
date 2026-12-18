@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Copy,
@@ -23,10 +23,10 @@ import { useTheme } from '../../theme/ThemeProvider';
 import {
   buildRoomInviteUrl,
   fetchRoomSnapshot,
-  getOrCreateSessionId,
   hostManageRoom,
   leaveRoom,
   saveActiveRoomCode,
+  saveMemberToken,
   subscribeToRoom,
   syncUrlRoomCode,
   updateMemberState,
@@ -34,22 +34,23 @@ import {
 
 export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   const { theme } = useTheme();
-  const sessionId = getOrCreateSessionId();
 
   const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [onlineSessionIds, setOnlineSessionIds] = useState(new Set([sessionId]));
+  const [onlineMemberIds, setOnlineMemberIds] = useState(new Set());
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const notifyPeersRef = useRef(() => {});
+
   const loadSnapshot = useCallback(async () => {
     try {
       const data = await fetchRoomSnapshot(roomCode);
       if (!data) {
-        setError('Room not found or expired.');
+        setError('Room session not found, expired, or unauthorized.');
         saveActiveRoomCode(null);
         syncUrlRoomCode(null);
         return;
@@ -59,6 +60,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
 
       if (data.room.status === 'closed') {
         toast.info('This room was closed by the host.');
+        saveMemberToken(roomCode, null);
         saveActiveRoomCode(null);
         syncUrlRoomCode(null);
         onExitLobby();
@@ -80,22 +82,28 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   }, [loadSnapshot]);
 
   useEffect(() => {
-    const roomId = snapshot?.room?.id;
-    if (!roomId) return undefined;
+    const realtimeTopic = snapshot?.room?.realtime_topic;
+    const currentMemberId = snapshot?.currentMemberId;
+    if (!realtimeTopic || !currentMemberId) return undefined;
 
-    const unsubscribe = subscribeToRoom(roomId, {
+    const sub = subscribeToRoom(realtimeTopic, currentMemberId, {
       onRoomUpdate: () => {
         loadSnapshot();
       },
       onPresenceSync: (ids) => {
-        setOnlineSessionIds(ids);
+        setOnlineMemberIds(ids);
       },
     });
 
+    notifyPeersRef.current = sub.notifyPeers;
+    // Notify existing peers immediately when a new member subscribes
+    sub.notifyPeers();
+
     return () => {
-      unsubscribe();
+      notifyPeersRef.current = () => {};
+      sub.unsubscribe();
     };
-  }, [snapshot?.room?.id, loadSnapshot]);
+  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, loadSnapshot]);
 
   if (loading) {
     return (
@@ -129,9 +137,9 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     );
   }
 
-  const { room, teams, members, config, players } = snapshot;
-  const isHost = room.host_session_id === sessionId;
-  const currentMember = members.find((m) => m.session_id === sessionId);
+  const { room, teams, members, config, players, currentMemberId } = snapshot;
+  const isHost = Boolean(room.is_host);
+  const currentMember = members.find((m) => m.id === currentMemberId || m.is_self);
   const inviteUrl = buildRoomInviteUrl(room.room_code);
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
@@ -166,7 +174,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     if (!currentMember) return;
     setBusyAction(true);
     try {
-      await updateMemberState(room.id, { isReady: !currentMember.is_ready });
+      await updateMemberState(room.id, room.room_code, { isReady: !currentMember.is_ready });
+      notifyPeersRef.current();
       await loadSnapshot();
     } catch (err) {
       toast.error(err?.message || 'Failed to update ready status.');
@@ -182,9 +191,10 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     }
     setBusyAction(true);
     try {
-      await updateMemberState(room.id, { displayName: draftName.trim() });
+      await updateMemberState(room.id, room.room_code, { displayName: draftName.trim() });
       setIsEditingName(false);
       toast.success('Display name updated!');
+      notifyPeersRef.current();
       await loadSnapshot();
     } catch (err) {
       toast.error(err?.message || 'Failed to update display name.');
@@ -197,8 +207,9 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     if (!newTeamId) return;
     setBusyAction(true);
     try {
-      await updateMemberState(room.id, { teamId: newTeamId });
+      await updateMemberState(room.id, room.room_code, { teamId: newTeamId });
       toast.success('Team updated!');
+      notifyPeersRef.current();
       await loadSnapshot();
     } catch (err) {
       toast.error(err?.message || 'Failed to change team.');
@@ -211,8 +222,9 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     if (!isHost || !newTeamId) return;
     setBusyAction(true);
     try {
-      await hostManageRoom(room.id, 'assign_team', { targetMemberId: memberId, teamId: newTeamId });
+      await hostManageRoom(room.id, room.room_code, 'assign_team', { targetMemberId: memberId, teamId: newTeamId });
       toast.success('Team assigned.');
+      notifyPeersRef.current();
       await loadSnapshot();
     } catch (err) {
       toast.error(err?.message || 'Failed to assign team.');
@@ -225,8 +237,9 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     if (!isHost) return;
     setBusyAction(true);
     try {
-      await hostManageRoom(room.id, 'remove_member', { targetMemberId: member.id });
+      await hostManageRoom(room.id, room.room_code, 'remove_member', { targetMemberId: member.id });
       toast.success(`Removed ${member.display_name} from lobby.`);
+      notifyPeersRef.current();
       await loadSnapshot();
     } catch (err) {
       toast.error(err?.message || 'Failed to remove participant.');
@@ -243,8 +256,9 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     }
     setBusyAction(true);
     try {
-      await hostManageRoom(room.id, 'start_game');
+      await hostManageRoom(room.id, room.room_code, 'start_game');
       toast.success('Game started! Launching arena...');
+      notifyPeersRef.current();
       await loadSnapshot();
     } catch (err) {
       toast.error(err?.message || 'Could not start game.');
@@ -257,7 +271,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     if (!isHost) return;
     setBusyAction(true);
     try {
-      await hostManageRoom(room.id, 'close_room');
+      notifyPeersRef.current();
+      await hostManageRoom(room.id, room.room_code, 'close_room');
       toast.info('Room closed.');
       onExitLobby();
     } catch (err) {
@@ -270,7 +285,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   const handleLeaveRoom = async () => {
     setBusyAction(true);
     try {
-      await leaveRoom(room.id);
+      await leaveRoom(room.id, room.room_code);
+      notifyPeersRef.current();
       toast.info('Left the room.');
       onExitLobby();
     } catch (err) {
@@ -397,9 +413,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
         </div>
       </div>
 
-      {/* Main Grid: Participants + Config Summary */}
+      {/* Main Grid */}
       <div className="grid lg:grid-cols-3 gap-6">
-        {/* Participants List (2 cols) */}
         <div
           className="lg:col-span-2 rounded-3xl border p-5 sm:p-6 space-y-4"
           style={{ backgroundColor: theme.colors.card, borderColor: theme.colors.border }}
@@ -433,8 +448,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
           <div className="space-y-2.5">
             {members.map((member) => {
               const memberTeam = teams.find((t) => t.id === member.team_id);
-              const isSelf = member.session_id === sessionId;
-              const isOnline = onlineSessionIds.has(member.session_id) || member.connection_status === 'online';
+              const isSelf = Boolean(member.is_self) || member.id === currentMemberId;
+              const isOnline = isSelf || onlineMemberIds.has(member.id) || member.connection_status === 'online';
 
               return (
                 <div
@@ -492,7 +507,6 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                       {member.is_ready ? 'Ready' : 'Waiting'}
                     </span>
 
-                    {/* Host team reassignment / kick */}
                     {isHost && availableTeams.length > 0 && (
                       <select
                         value=""
@@ -526,7 +540,6 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
             })}
           </div>
 
-          {/* Participant self-edit controls */}
           {currentMember && (
             <div
               className="pt-4 border-t flex flex-wrap items-center justify-between gap-3"
@@ -594,7 +607,6 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
           )}
         </div>
 
-        {/* Room Settings & Pool Summary (Read-only for participants) */}
         <div
           className="rounded-3xl border p-5 sm:p-6 space-y-4"
           style={{ backgroundColor: theme.colors.card, borderColor: theme.colors.border }}

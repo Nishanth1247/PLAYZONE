@@ -14,9 +14,9 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../../theme/ThemeProvider';
 import {
-  fetchRoomSnapshot,
+  fetchRoomPreview,
+  getMemberToken,
   joinRoom,
-  getOrCreateSessionId,
 } from '../../services/roomService';
 
 export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome }) => {
@@ -25,7 +25,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [isJoining, setIsJoining] = useState(false);
   const [lookupError, setLookupError] = useState('');
-  const [snapshot, setSnapshot] = useState(null);
+  const [preview, setPreview] = useState(null);
 
   // Join form fields
   const [displayName, setDisplayName] = useState('');
@@ -33,8 +33,6 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
   const [customTeamName, setCustomTeamName] = useState('');
   const [useCustomTeam, setUseCustomTeam] = useState(false);
   const [pin, setPin] = useState('');
-
-  const sessionId = getOrCreateSessionId();
 
   const handleLookup = async (codeToFetch = roomCodeInput) => {
     const code = String(codeToFetch || '').trim().toUpperCase();
@@ -46,38 +44,42 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
     setIsLookingUp(true);
     setLookupError('');
     try {
-      const data = await fetchRoomSnapshot(code);
+      // If this browser already holds a server-issued token for this room, try reconnecting
+      const existingToken = getMemberToken(code);
+      if (existingToken) {
+        try {
+          const reconn = await joinRoom({ roomCode: code });
+          if (reconn?.reconnected) {
+            toast.success(`Reconnected to room ${code}!`);
+            onJoinedRoom(code);
+            return;
+          }
+        } catch {
+          // Token expired or member removed; fall through to preview
+        }
+      }
+
+      const data = await fetchRoomPreview(code);
       if (!data) {
-        setSnapshot(null);
+        setPreview(null);
         setLookupError(`No active room found with code "${code}".`);
         return;
       }
 
-      // If this browser session is already a member, take them straight to the lobby
-      const alreadyMember = data.members.find((m) => m.session_id === sessionId);
-      if (alreadyMember) {
-        await joinRoom({ roomCode: code, displayName: alreadyMember.display_name, teamName: alreadyMember.team_name });
-        toast.success(`Reconnected to room ${code}!`);
-        onJoinedRoom(code);
-        return;
-      }
+      setPreview(data);
 
-      setSnapshot(data);
-
-      // Auto-select first unclaimed team if available
-      const claimedTeamIds = new Set(data.members.map((m) => m.team_id).filter(Boolean));
-      const availableTeams = data.teams.filter((t) => !claimedTeamIds.has(t.id));
+      const availableTeams = (data.teams || []).filter((t) => !t.isClaimed);
       if (availableTeams.length > 0) {
         setSelectedTeamId(availableTeams[0].id);
         setUseCustomTeam(false);
-      } else if (data.room.allow_custom_teams && data.teams.length < data.room.max_teams) {
+      } else if (data.allowCustomTeams && (data.teams?.length || 0) < data.maxTeams) {
         setSelectedTeamId('');
         setUseCustomTeam(true);
       } else {
         setSelectedTeamId('');
       }
     } catch (err) {
-      setSnapshot(null);
+      setPreview(null);
       setLookupError(err?.message || 'Unable to fetch room details.');
     } finally {
       setIsLookingUp(false);
@@ -94,16 +96,11 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
 
   const handleJoinSubmit = async (e) => {
     e.preventDefault();
-    if (!snapshot) return;
+    if (!preview) return;
 
     const trimmedName = displayName.trim();
     if (!trimmedName) {
       toast.error('Please enter your display name.');
-      return;
-    }
-
-    if (snapshot.members.some((m) => m.display_name.toLowerCase() === trimmedName.toLowerCase())) {
-      toast.error('That display name is already taken in this room. Choose another.');
       return;
     }
 
@@ -117,7 +114,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
       return;
     }
 
-    if (snapshot.room.has_pin && !pin.trim()) {
+    if (preview.hasPin && !pin.trim()) {
       toast.error('This room requires a PIN.');
       return;
     }
@@ -125,14 +122,14 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
     setIsJoining(true);
     try {
       const res = await joinRoom({
-        roomCode: snapshot.room.room_code,
+        roomCode: preview.roomCode,
         displayName: trimmedName,
         teamId: useCustomTeam ? null : selectedTeamId,
-        teamName: useCustomTeam ? customTeamName.trim() : '',
-        pin: snapshot.room.has_pin ? pin.trim() : null,
+        teamName: useCustomTeam ? customTeamName.trim() : null,
+        pin: preview.hasPin ? pin.trim() : null,
       });
 
-      toast.success(`Joined ${snapshot.room.room_code} successfully!`);
+      toast.success(`Joined ${preview.roomCode} successfully!`);
       onJoinedRoom(res.roomCode);
     } catch (err) {
       toast.error(err?.message || 'Could not join room.');
@@ -141,11 +138,10 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
     }
   };
 
-  const claimedTeamIds = new Set((snapshot?.members || []).map((m) => m.team_id).filter(Boolean));
-  const availableTeams = (snapshot?.teams || []).filter((t) => !claimedTeamIds.has(t.id));
+  const availableTeams = (preview?.teams || []).filter((t) => !t.isClaimed);
   const canCreateCustom =
-    Boolean(snapshot?.room?.allow_custom_teams) &&
-    (snapshot?.teams?.length || 0) < (snapshot?.room?.max_teams || 0);
+    Boolean(preview?.allowCustomTeams) &&
+    (preview?.teams?.length || 0) < (preview?.maxTeams || 0);
 
   return (
     <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8">
@@ -217,7 +213,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
           </div>
         )}
 
-        {snapshot && (
+        {preview && (
           <form onSubmit={handleJoinSubmit} className="space-y-5 pt-2 border-t" style={{ borderColor: theme.colors.border }}>
             {/* Room Summary */}
             <div
@@ -228,21 +224,21 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                 <div
                   className="w-10 h-10 rounded-xl flex items-center justify-center"
                   style={{
-                    backgroundColor: snapshot.room.game_type === 'battle' ? '#172744' : '#193B33',
-                    color: snapshot.room.game_type === 'battle' ? '#6198E8' : '#C5A46D',
+                    backgroundColor: preview.gameType === 'battle' ? '#172744' : '#193B33',
+                    color: preview.gameType === 'battle' ? '#6198E8' : '#C5A46D',
                   }}
                 >
-                  {snapshot.room.game_type === 'battle' ? <Swords className="w-5 h-5" /> : <Gavel className="w-5 h-5" />}
+                  {preview.gameType === 'battle' ? <Swords className="w-5 h-5" /> : <Gavel className="w-5 h-5" />}
                 </div>
                 <div>
                   <div className="font-heading font-bold text-sm" style={{ color: theme.colors.text }}>
-                    {snapshot.room.game_type === 'battle' ? 'Battle Arena Room' : 'Auction Arena Room'} •{' '}
+                    {preview.gameType === 'battle' ? 'Battle Arena Room' : 'Auction Arena Room'} •{' '}
                     <span className="font-mono" style={{ color: theme.colors.accentPrimary }}>
-                      {snapshot.room.room_code}
+                      {preview.roomCode}
                     </span>
                   </div>
                   <div className="text-xs" style={{ color: theme.colors.textSecondary }}>
-                    Host: <strong>{snapshot.room.host_display_name}</strong> • {snapshot.members.length}/{snapshot.room.max_teams} joined
+                    Host: <strong>{preview.hostDisplayName}</strong> • {preview.memberCount}/{preview.maxTeams} joined
                   </div>
                 </div>
               </div>
@@ -250,21 +246,20 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
               <span
                 className="px-2.5 py-1 rounded-full text-[11px] font-heading font-bold uppercase tracking-wider"
                 style={{
-                  backgroundColor: snapshot.room.status === 'lobby' ? 'rgba(69, 196, 161, 0.15)' : 'rgba(216, 120, 120, 0.15)',
-                  color: snapshot.room.status === 'lobby' ? '#45C4A1' : '#D87878',
+                  backgroundColor: preview.status === 'lobby' ? 'rgba(69, 196, 161, 0.15)' : 'rgba(216, 120, 120, 0.15)',
+                  color: preview.status === 'lobby' ? '#45C4A1' : '#D87878',
                 }}
               >
-                {snapshot.room.status === 'lobby' ? 'Open Lobby' : snapshot.room.status}
+                {preview.status === 'lobby' ? 'Open Lobby' : preview.status}
               </span>
             </div>
 
-            {snapshot.room.status !== 'lobby' ? (
+            {preview.status !== 'lobby' ? (
               <div className="p-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200">
-                This room is no longer accepting new participants ({snapshot.room.status}).
+                This room is no longer accepting new participants ({preview.status}).
               </div>
             ) : (
               <>
-                {/* Player Display Name */}
                 <div className="space-y-1.5">
                   <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
                     Your Display Name *
@@ -281,7 +276,6 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                   />
                 </div>
 
-                {/* Team Selection */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-heading font-semibold" style={{ color: theme.colors.textSecondary }}>
@@ -340,7 +334,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                       value={customTeamName}
                       onChange={(e) => setCustomTeamName(e.target.value)}
                       placeholder="Enter your custom team name"
-                      maxLength={36}
+                      maxLength={40}
                       required
                       className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
                       style={{ backgroundColor: theme.colors.bg, borderColor: theme.colors.border, color: theme.colors.text }}
@@ -348,8 +342,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                   )}
                 </div>
 
-                {/* Optional Room PIN */}
-                {snapshot.room.has_pin && (
+                {preview.hasPin && (
                   <div className="space-y-1.5">
                     <label className="text-xs font-heading font-semibold flex items-center gap-1.5" style={{ color: theme.colors.textSecondary }}>
                       <Lock className="w-3.5 h-3.5" />
