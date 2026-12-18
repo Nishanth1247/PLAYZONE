@@ -349,8 +349,136 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public._safe_jsonb_numeric(
+  p_obj jsonb,
+  p_key text,
+  p_default numeric,
+  OUT ok boolean,
+  OUT val numeric
+)
+LANGUAGE plpgsql
+IMMUTABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_elem jsonb;
+  v_str text;
+BEGIN
+  IF p_obj IS NULL OR NOT (p_obj ? p_key) THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  v_elem := p_obj -> p_key;
+  IF v_elem IS NULL OR jsonb_typeof(v_elem) = 'null' THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  IF jsonb_typeof(v_elem) NOT IN ('number', 'string') THEN
+    ok := false; val := NULL; RETURN;
+  END IF;
+  v_str := trim(v_elem #>> '{}');
+  IF v_str = '' THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  IF v_str !~ '^[+-]?([0-9]+(\.[0-9]+)?|\.[0-9]+)$' THEN
+    ok := false; val := NULL; RETURN;
+  END IF;
+  BEGIN
+    val := v_str::numeric(10,2);
+    ok := true;
+  EXCEPTION WHEN OTHERS THEN
+    ok := false; val := NULL;
+  END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._safe_jsonb_int(
+  p_obj jsonb,
+  p_key text,
+  p_default integer,
+  OUT ok boolean,
+  OUT val integer
+)
+LANGUAGE plpgsql
+IMMUTABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_elem jsonb;
+  v_str text;
+BEGIN
+  IF p_obj IS NULL OR NOT (p_obj ? p_key) THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  v_elem := p_obj -> p_key;
+  IF v_elem IS NULL OR jsonb_typeof(v_elem) = 'null' THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  IF jsonb_typeof(v_elem) NOT IN ('number', 'string') THEN
+    ok := false; val := NULL; RETURN;
+  END IF;
+  v_str := trim(v_elem #>> '{}');
+  IF v_str = '' THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  IF v_str !~ '^[+-]?[0-9]+$' THEN
+    ok := false; val := NULL; RETURN;
+  END IF;
+  BEGIN
+    val := v_str::integer;
+    ok := true;
+  EXCEPTION WHEN OTHERS THEN
+    ok := false; val := NULL;
+  END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._safe_jsonb_bool(
+  p_obj jsonb,
+  p_key text,
+  p_default boolean,
+  OUT ok boolean,
+  OUT val boolean
+)
+LANGUAGE plpgsql
+IMMUTABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_elem jsonb;
+  v_str text;
+BEGIN
+  IF p_obj IS NULL OR NOT (p_obj ? p_key) THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  v_elem := p_obj -> p_key;
+  IF v_elem IS NULL OR jsonb_typeof(v_elem) = 'null' THEN
+    ok := true; val := p_default; RETURN;
+  END IF;
+  IF jsonb_typeof(v_elem) = 'boolean' THEN
+    val := (v_elem::text)::boolean;
+    ok := true; RETURN;
+  END IF;
+  IF jsonb_typeof(v_elem) = 'string' THEN
+    v_str := lower(trim(v_elem #>> '{}'));
+    IF v_str = '' THEN
+      ok := true; val := p_default; RETURN;
+    ELSIF v_str = 'true' THEN
+      ok := true; val := true; RETURN;
+    ELSIF v_str = 'false' THEN
+      ok := true; val := false; RETURN;
+    END IF;
+  END IF;
+  ok := false; val := NULL;
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public._generate_playzone_room_code() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._hash_token(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._safe_jsonb_numeric(jsonb, text, numeric) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._safe_jsonb_int(jsonb, text, integer) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._safe_jsonb_bool(jsonb, text, boolean) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._cleanup_expired_rate_limits() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._can_access_room_realtime(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._can_access_room_realtime(text) TO authenticated;
@@ -416,6 +544,9 @@ DECLARE
   v_players_per_team integer;
   v_match_lineup integer;
   v_timer_duration integer;
+  v_shuffle_players boolean;
+  v_anti_self_bidding boolean;
+  v_parse_ok boolean;
   v_player jsonb;
   v_p_idx integer := 0;
   v_team_name text;
@@ -481,12 +612,49 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Imported player count must be between 1 and 500');
   END IF;
 
-  v_starting_purse := COALESCE((p_config->>'startingPurse')::numeric, 100);
-  v_min_squad := COALESCE((p_config->>'minSquadSize')::integer, 1);
-  v_max_squad := COALESCE((p_config->>'maxSquadSize')::integer, 8);
-  v_players_per_team := COALESCE((p_config->>'playersPerTeam')::integer, 3);
-  v_match_lineup := COALESCE((p_config->>'matchLineupSize')::integer, 3);
-  v_timer_duration := COALESCE((p_config->>'timerDuration')::integer, 20);
+  IF p_config IS NOT NULL AND jsonb_typeof(p_config) <> 'object' THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Config payload must be a JSON object');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_starting_purse FROM public._safe_jsonb_numeric(p_config, 'startingPurse', 100);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid numeric value for startingPurse');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_min_squad FROM public._safe_jsonb_int(p_config, 'minSquadSize', 1);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid integer value for minSquadSize');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_max_squad FROM public._safe_jsonb_int(p_config, 'maxSquadSize', 8);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid integer value for maxSquadSize');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_players_per_team FROM public._safe_jsonb_int(p_config, 'playersPerTeam', 3);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid integer value for playersPerTeam');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_match_lineup FROM public._safe_jsonb_int(p_config, 'matchLineupSize', 3);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid integer value for matchLineupSize');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_timer_duration FROM public._safe_jsonb_int(p_config, 'timerDuration', 20);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid integer value for timerDuration');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_shuffle_players FROM public._safe_jsonb_bool(p_config, 'shufflePlayers', false);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid boolean value for shufflePlayers');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_anti_self_bidding FROM public._safe_jsonb_bool(p_config, 'antiSelfBidding', true);
+  IF NOT v_parse_ok THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid boolean value for antiSelfBidding');
+  END IF;
 
   IF v_starting_purse <= 0 OR v_starting_purse > 100000 THEN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Starting purse must be between 0.01 and 100000');
@@ -525,20 +693,19 @@ BEGIN
   FOR v_player IN SELECT * FROM jsonb_array_elements(p_players)
   LOOP
     v_p_idx := v_p_idx + 1;
+    IF jsonb_typeof(v_player) <> 'object' THEN
+      RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player #%s must be a JSON object', v_p_idx));
+    END IF;
     v_player_name := trim(COALESCE(v_player->>'name', ''));
     IF length(v_player_name) < 1 OR length(v_player_name) > 80 THEN
       RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player #%s has invalid name', v_p_idx));
     END IF;
-    v_base_price := COALESCE((v_player->>'basePrice')::numeric, 1);
-    IF v_base_price <= 0 OR v_base_price > 10000 THEN
+    SELECT ok, val INTO v_parse_ok, v_base_price FROM public._safe_jsonb_numeric(v_player, 'basePrice', 1);
+    IF NOT v_parse_ok OR v_base_price <= 0 OR v_base_price > 10000 THEN
       RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player "%s" has invalid base price', v_player_name));
     END IF;
-    v_rating := CASE
-      WHEN (v_player->>'rating') IS NOT NULL AND length(trim(v_player->>'rating')) > 0
-      THEN (v_player->>'rating')::numeric
-      ELSE NULL
-    END;
-    IF v_rating IS NOT NULL AND (v_rating < 0 OR v_rating > 1000) THEN
+    SELECT ok, val INTO v_parse_ok, v_rating FROM public._safe_jsonb_numeric(v_player, 'rating', NULL);
+    IF NOT v_parse_ok OR (v_rating IS NOT NULL AND (v_rating < 0 OR v_rating > 1000)) THEN
       RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player "%s" has invalid rating', v_player_name));
     END IF;
   END LOOP;
@@ -606,8 +773,8 @@ BEGIN
     v_players_per_team,
     v_match_lineup,
     v_timer_duration,
-    COALESCE((p_config->>'shufflePlayers')::boolean, false),
-    COALESCE((p_config->>'antiSelfBidding')::boolean, true),
+    v_shuffle_players,
+    v_anti_self_bidding,
     COALESCE(p_config, '{}'::jsonb)
   );
 
@@ -615,12 +782,8 @@ BEGIN
   LOOP
     v_p_idx := v_p_idx + 1;
     v_player_name := trim(COALESCE(v_player->>'name', ''));
-    v_base_price := COALESCE((v_player->>'basePrice')::numeric, 1);
-    v_rating := CASE
-      WHEN (v_player->>'rating') IS NOT NULL AND length(trim(v_player->>'rating')) > 0
-      THEN (v_player->>'rating')::numeric
-      ELSE NULL
-    END;
+    SELECT ok, val INTO v_parse_ok, v_base_price FROM public._safe_jsonb_numeric(v_player, 'basePrice', 1);
+    SELECT ok, val INTO v_parse_ok, v_rating FROM public._safe_jsonb_numeric(v_player, 'rating', NULL);
 
     INSERT INTO public.room_players (
       room_id, player_order, external_id, name, role, category, base_price, rating, metadata
