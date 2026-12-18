@@ -1,0 +1,4 @@
+﻿project_id = "ydshegogaqsjhzbwgijp"
+
+[functions.room-gateway]
+entrypoint = "./functions/room-gateway/index.js"
