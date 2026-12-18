@@ -50,6 +50,35 @@ CREATE TABLE IF NOT EXISTS public.rooms (
 ALTER TABLE public.rooms ADD COLUMN IF NOT EXISTS host_token_hash text;
 ALTER TABLE public.rooms ADD COLUMN IF NOT EXISTS realtime_secret text;
 
+-- Safely handle any legacy pre-opaque-token rooms:
+-- Never invent fake host credentials that the original host does not possess.
+-- Close any legacy room lacking host_token_hash or realtime_secret, then enforce
+-- active-credential integrity and apply NOT NULL when no legacy NULL rows remain.
+DO $$
+BEGIN
+  UPDATE public.rooms
+  SET status = 'closed', updated_at = now()
+  WHERE (host_token_hash IS NULL OR realtime_secret IS NULL)
+    AND status <> 'closed';
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chk_rooms_active_credentials'
+      AND conrelid = 'public.rooms'::regclass
+  ) THEN
+    ALTER TABLE public.rooms
+      ADD CONSTRAINT chk_rooms_active_credentials
+      CHECK (status = 'closed' OR (host_token_hash IS NOT NULL AND realtime_secret IS NOT NULL));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.rooms WHERE host_token_hash IS NULL OR realtime_secret IS NULL
+  ) THEN
+    ALTER TABLE public.rooms ALTER COLUMN host_token_hash SET NOT NULL;
+    ALTER TABLE public.rooms ALTER COLUMN realtime_secret SET NOT NULL;
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_rooms_room_code ON public.rooms (room_code);
 CREATE INDEX IF NOT EXISTS idx_rooms_status ON public.rooms (status);
 CREATE INDEX IF NOT EXISTS idx_rooms_expires_at ON public.rooms (expires_at);
@@ -276,6 +305,8 @@ AS $$
       AND r.expires_at > now()
       AND r.id::text = (auth.jwt() ->> 'room_id')
       AND m.id::text = (auth.jwt() ->> 'member_id')
+      AND m.id::text = (auth.jwt() ->> 'sub')
+      AND (auth.jwt() ->> 'sub') = (auth.jwt() ->> 'member_id')
   );
 $$;
 
@@ -746,7 +777,7 @@ BEGIN
     END
   RETURNING * INTO v_global_join;
 
-  IF v_global_join.request_count > 30 THEN
+  IF v_global_join.request_count > GREATEST(1, COALESCE(NULLIF(current_setting('playzone.global_join_limit', true), '')::integer, 30)) THEN
     RETURN jsonb_build_object(
       'ok', false,
       'code', 'rate_limited',
