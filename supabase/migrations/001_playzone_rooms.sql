@@ -423,6 +423,8 @@ DECLARE
   v_player_name text;
   v_base_price numeric(10,2);
   v_rating numeric(10,2);
+  v_seen_teams text[] := ARRAY[]::text[];
+  v_host_team_matched boolean := false;
 BEGIN
   -- Opportunistic bounded retention cleanup (never deletes active windows)
   IF random() < 0.05 THEN
@@ -448,34 +450,35 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'code', 'rate_limited', 'error', 'Too many rooms created. Please wait before creating another.');
   END IF;
 
+  -- Pre-insert validation: return structured JSON failures so rate-limit increments commit durably
   IF p_host_display_name IS NULL OR length(trim(p_host_display_name)) < 1 OR length(trim(p_host_display_name)) > 32 THEN
-    RAISE EXCEPTION 'Host display name must be between 1 and 32 characters';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Host display name must be between 1 and 32 characters');
   END IF;
   IF p_host_team_name IS NULL OR length(trim(p_host_team_name)) < 1 OR length(trim(p_host_team_name)) > 40 THEN
-    RAISE EXCEPTION 'Host team name must be between 1 and 40 characters';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Host team name must be between 1 and 40 characters');
   END IF;
   IF p_game_type NOT IN ('auction', 'battle') THEN
-    RAISE EXCEPTION 'Invalid game type';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid game type');
   END IF;
   IF p_max_teams IS NULL OR p_max_teams < 2 OR p_max_teams > 16 THEN
-    RAISE EXCEPTION 'Maximum teams must be between 2 and 16';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Maximum teams must be between 2 and 16');
   END IF;
   IF v_has_pin AND (length(v_pin_trimmed) < 4 OR length(v_pin_trimmed) > 12) THEN
-    RAISE EXCEPTION 'Room PIN must be between 4 and 12 characters';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Room PIN must be between 4 and 12 characters');
   END IF;
 
   IF jsonb_typeof(COALESCE(p_teams, '[]'::jsonb)) <> 'array' THEN
-    RAISE EXCEPTION 'Teams payload must be a JSON array';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Teams payload must be a JSON array');
   END IF;
   IF jsonb_array_length(COALESCE(p_teams, '[]'::jsonb)) < 2 OR jsonb_array_length(p_teams) > p_max_teams THEN
-    RAISE EXCEPTION 'Teams count must be between 2 and max_teams';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Teams count must be between 2 and max_teams');
   END IF;
 
   IF jsonb_typeof(COALESCE(p_players, '[]'::jsonb)) <> 'array' THEN
-    RAISE EXCEPTION 'Players payload must be a JSON array';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Players payload must be a JSON array');
   END IF;
   IF jsonb_array_length(COALESCE(p_players, '[]'::jsonb)) < 1 OR jsonb_array_length(p_players) > 500 THEN
-    RAISE EXCEPTION 'Imported player count must be between 1 and 500';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Imported player count must be between 1 and 500');
   END IF;
 
   v_starting_purse := COALESCE((p_config->>'startingPurse')::numeric, 100);
@@ -486,17 +489,60 @@ BEGIN
   v_timer_duration := COALESCE((p_config->>'timerDuration')::integer, 20);
 
   IF v_starting_purse <= 0 OR v_starting_purse > 100000 THEN
-    RAISE EXCEPTION 'Starting purse must be between 0.01 and 100000';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Starting purse must be between 0.01 and 100000');
   END IF;
   IF v_min_squad < 1 OR v_max_squad < v_min_squad OR v_max_squad > 50 THEN
-    RAISE EXCEPTION 'Invalid squad size configuration';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid squad size configuration');
   END IF;
   IF v_players_per_team < 1 OR v_players_per_team > 25 OR v_match_lineup < 1 OR v_match_lineup > v_players_per_team THEN
-    RAISE EXCEPTION 'Invalid players-per-team or match lineup configuration';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid players-per-team or match lineup configuration');
   END IF;
   IF v_timer_duration < 5 OR v_timer_duration > 300 THEN
-    RAISE EXCEPTION 'Timer duration must be between 5 and 300 seconds';
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Timer duration must be between 5 and 300 seconds');
   END IF;
+
+  -- Pre-validate teams array
+  FOR v_team IN SELECT * FROM jsonb_array_elements(p_teams)
+  LOOP
+    v_team_name := trim(COALESCE(v_team->>'name', ''));
+    IF length(v_team_name) < 1 OR length(v_team_name) > 40 THEN
+      RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Each team name must be between 1 and 40 characters');
+    END IF;
+    IF lower(v_team_name) = ANY(v_seen_teams) THEN
+      RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Duplicate team name: %s', v_team_name));
+    END IF;
+    v_seen_teams := array_append(v_seen_teams, lower(v_team_name));
+    IF lower(v_team_name) = lower(trim(p_host_team_name)) THEN
+      v_host_team_matched := true;
+    END IF;
+  END LOOP;
+
+  IF NOT v_host_team_matched THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Host team must match one of the configured teams');
+  END IF;
+
+  -- Pre-validate players array
+  FOR v_player IN SELECT * FROM jsonb_array_elements(p_players)
+  LOOP
+    v_p_idx := v_p_idx + 1;
+    v_player_name := trim(COALESCE(v_player->>'name', ''));
+    IF length(v_player_name) < 1 OR length(v_player_name) > 80 THEN
+      RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player #%s has invalid name', v_p_idx));
+    END IF;
+    v_base_price := COALESCE((v_player->>'basePrice')::numeric, 1);
+    IF v_base_price <= 0 OR v_base_price > 10000 THEN
+      RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player "%s" has invalid base price', v_player_name));
+    END IF;
+    v_rating := CASE
+      WHEN (v_player->>'rating') IS NOT NULL AND length(trim(v_player->>'rating')) > 0
+      THEN (v_player->>'rating')::numeric
+      ELSE NULL
+    END;
+    IF v_rating IS NOT NULL AND (v_rating < 0 OR v_rating > 1000) THEN
+      RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', format('Player "%s" has invalid rating', v_player_name));
+    END IF;
+  END LOOP;
+  v_p_idx := 0;
 
   v_room_code := public._generate_playzone_room_code();
   v_raw_host_token := encode(extensions.gen_random_bytes(32), 'hex');
@@ -522,15 +568,6 @@ BEGIN
   LOOP
     v_idx := v_idx + 1;
     v_team_name := trim(COALESCE(v_team->>'name', ''));
-    IF length(v_team_name) < 1 OR length(v_team_name) > 40 THEN
-      RAISE EXCEPTION 'Each team name must be between 1 and 40 characters';
-    END IF;
-    IF EXISTS (
-      SELECT 1 FROM public.room_teams WHERE room_id = v_room_id AND lower(name) = lower(v_team_name)
-    ) THEN
-      RAISE EXCEPTION 'Duplicate team name: %', v_team_name;
-    END IF;
-
     v_team_color := COALESCE(NULLIF(trim(v_team->>'color'), ''), '#45C4A1');
     IF v_team_color !~ '^#[0-9A-Fa-f]{6}$' THEN
       v_team_color := '#45C4A1';
@@ -547,10 +584,6 @@ BEGIN
       v_host_team_id := v_team_id;
     END IF;
   END LOOP;
-
-  IF v_host_team_id IS NULL THEN
-    RAISE EXCEPTION 'Host team must match one of the configured teams';
-  END IF;
 
   INSERT INTO public.room_members (
     room_id, member_token_hash, display_name, team_id, team_name, role, is_ready, connection_status
@@ -582,21 +615,12 @@ BEGIN
   LOOP
     v_p_idx := v_p_idx + 1;
     v_player_name := trim(COALESCE(v_player->>'name', ''));
-    IF length(v_player_name) < 1 OR length(v_player_name) > 80 THEN
-      RAISE EXCEPTION 'Player #% has invalid name', v_p_idx;
-    END IF;
     v_base_price := COALESCE((v_player->>'basePrice')::numeric, 1);
-    IF v_base_price <= 0 OR v_base_price > 10000 THEN
-      RAISE EXCEPTION 'Player "%" has invalid base price', v_player_name;
-    END IF;
     v_rating := CASE
       WHEN (v_player->>'rating') IS NOT NULL AND length(trim(v_player->>'rating')) > 0
       THEN (v_player->>'rating')::numeric
       ELSE NULL
     END;
-    IF v_rating IS NOT NULL AND (v_rating < 0 OR v_rating > 1000) THEN
-      RAISE EXCEPTION 'Player "%" has invalid rating', v_player_name;
-    END IF;
 
     INSERT INTO public.room_players (
       room_id, player_order, external_id, name, role, category, base_price, rating, metadata
@@ -1333,28 +1357,29 @@ GRANT EXECUTE ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) 
 
 -- =====================================================================
 -- 12. REVOKE & DROP OBSOLETE OVERLOADS FROM EARLIER DRAFTS
+-- Uses to_regprocedure() OID comparison (type-based, never parameter-name strings).
 -- Safe on both fresh databases and databases with prior draft migrations.
 -- =====================================================================
 DO $$
 DECLARE
+  v_create_oid oid := to_regprocedure('public.create_playzone_room(text,text,text,integer,boolean,text,jsonb,jsonb,jsonb,text)');
+  v_preview_oid oid := to_regprocedure('public.get_room_preview(text,text)');
+  v_join_oid oid := to_regprocedure('public.join_playzone_room(text,text,text,uuid,text,text,text)');
   r record;
 BEGIN
   FOR r IN
-    SELECT
-      n.nspname AS schema_name,
-      p.proname AS func_name,
-      pg_get_function_identity_arguments(p.oid) AS args
+    SELECT p.oid::regprocedure AS reg_proc
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public'
       AND (
-        (p.proname = 'create_playzone_room' AND pg_get_function_identity_arguments(p.oid) <> 'p_host_display_name text, p_host_team_name text, p_game_type text, p_max_teams integer, p_allow_custom_teams boolean, p_join_pin text, p_teams jsonb, p_config jsonb, p_players jsonb, p_source_ip_hash text')
-        OR (p.proname = 'get_room_preview' AND pg_get_function_identity_arguments(p.oid) <> 'p_room_code text, p_source_ip_hash text')
-        OR (p.proname = 'join_playzone_room' AND pg_get_function_identity_arguments(p.oid) <> 'p_room_code text, p_display_name text, p_team_name text, p_team_id uuid, p_pin text, p_existing_token text, p_source_ip_hash text')
+        (p.proname = 'create_playzone_room' AND p.oid IS DISTINCT FROM v_create_oid)
+        OR (p.proname = 'get_room_preview' AND p.oid IS DISTINCT FROM v_preview_oid)
+        OR (p.proname = 'join_playzone_room' AND p.oid IS DISTINCT FROM v_join_oid)
         OR (p.proname = 'generate_playzone_room_code')
       )
   LOOP
-    EXECUTE format('REVOKE ALL ON FUNCTION %I.%I(%s) FROM PUBLIC, anon, authenticated', r.schema_name, r.func_name, r.args);
-    EXECUTE format('DROP FUNCTION IF EXISTS %I.%I(%s)', r.schema_name, r.func_name, r.args);
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', r.reg_proc);
+    EXECUTE format('DROP FUNCTION IF EXISTS %s', r.reg_proc);
   END LOOP;
 END $$;
