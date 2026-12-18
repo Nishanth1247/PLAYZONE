@@ -21,22 +21,183 @@ import { FranchiseManager } from './components/franchise/FranchiseManager';
 import { TournamentHub } from './components/tournaments/TournamentHub';
 import { BroadcastMode } from './components/broadcast/BroadcastMode';
 import { StatisticsDashboard } from './components/statistics/StatisticsDashboard';
+import { CreateAuctionRoomWizard } from './components/rooms/CreateAuctionRoomWizard';
+import { CreateBattleRoomWizard } from './components/rooms/CreateBattleRoomWizard';
+import { JoinRoomPage } from './components/rooms/JoinRoomPage';
+import { RoomLobby } from './components/rooms/RoomLobby';
+import {
+  extractRoomCodeFromUrl,
+  fetchRoomSnapshot,
+  getOrCreateSessionId,
+  saveActiveRoomCode,
+  syncUrlRoomCode,
+} from './services/roomService';
 import { GAME_REGISTRY } from './services/party/gameRegistry';
 import { Toaster } from './components/ui/Toaster';
 import { WifiOff, Heart, BookOpen } from 'lucide-react';
 
-const MainContent = ({ platformMode, setPlatformMode, rulesTab, setRulesTab, previousMode }) => {
-  const { activePage, setActivePage, launchHubTournament } = useAuction();
-  const { launchBattleHubTournament } = useBattleArena();
+const MainContent = ({
+  platformMode,
+  setPlatformMode,
+  rulesTab,
+  setRulesTab,
+  previousMode,
+  activeRoomCode,
+  setActiveRoomCode,
+  pendingJoinCode,
+  setPendingJoinCode,
+}) => {
+  const { activePage, setActivePage, launchHubTournament, createNewAuction } = useAuction();
+  const { launchBattleHubTournament, initializeBattleTournament } = useBattleArena();
   const { partyView, openGameLobby } = usePartyGame();
+
+  const handleOpenDumbCharades = () => {
+    setPlatformMode('party');
+    const charadesGame = GAME_REGISTRY.find((g) => g.id === 'party_dumb_charades');
+    if (charadesGame) openGameLobby(charadesGame);
+  };
+
+  const handleLaunchRoomGame = (snapshot) => {
+    if (!snapshot?.room) return;
+    const { room, teams, config, players } = snapshot;
+
+    const mappedTeams = (teams || []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      color: t.color || '#45C4A1',
+      initialPurse: Number(t.starting_purse ?? config?.starting_purse ?? 100),
+      purse: Number(t.remaining_purse ?? t.starting_purse ?? config?.starting_purse ?? 100),
+      itemsPurchased: [],
+    }));
+
+    const mappedItems = (players || []).map((p, idx) => ({
+      id: p.external_id || p.id || `p_${idx + 1}`,
+      name: p.name,
+      role: p.role || 'Player',
+      category: p.category || p.role || 'General',
+      basePrice: Number(p.base_price ?? 1),
+      rating: p.rating ?? null,
+      status: p.status || 'pending',
+    }));
+
+    if (room.game_type === 'auction') {
+      const orderedItems = config?.shuffle_players
+        ? [...mappedItems].sort(() => Math.random() - 0.5)
+        : mappedItems;
+
+      createNewAuction({
+        id: room.id,
+        name: `Room ${room.room_code}`,
+        category: 'Multiplayer Room Auction',
+        scoreLabel: 'Rating',
+        scoreMetric: 'points',
+        mode: 'standard',
+        description: `Live multiplayer room ${room.room_code} hosted by ${room.host_display_name}`,
+        currency: { symbol: '₹', unit: 'Cr' },
+        rules: {
+          countdownDuration: Number(config?.timer_duration) || 20,
+          maxSquadSize: Number(config?.max_squad_size) || 8,
+          minSquadSize: Number(config?.min_squad_size) || 1,
+          antiSelfBidding: config?.anti_self_bidding ?? true,
+          customIncrements: '0.50, 1.00, 2.00, 5.00, 10.00',
+          minIncrement: 0.5,
+        },
+        teams: mappedTeams,
+        items: orderedItems,
+      });
+      setActivePage('live');
+      setPlatformMode('auction');
+    } else if (room.game_type === 'battle') {
+      const perTeam = Number(config?.players_per_team) || 3;
+      initializeBattleTournament({
+        preset: {
+          id: `room_${room.room_code}`,
+          name: `Battle Room ${room.room_code}`,
+          items: mappedItems,
+        },
+        teamCount: mappedTeams.length,
+        selectedTeams: mappedTeams,
+        squadSize: perTeam,
+        playersPerTeam: perTeam,
+        startingPurse: Number(config?.starting_purse) || 100,
+        countdownDuration: Number(config?.timer_duration) || 20,
+        customTournament: {
+          id: room.id,
+          name: `Battle Room ${room.room_code}`,
+          items: mappedItems,
+        },
+      });
+      setPlatformMode('battle');
+    }
+  };
 
   return (
     <main className="flex-1 pb-12">
       {platformMode === 'home' ? (
         <div key="website_home" className="transition-opacity duration-300">
-          <Home 
-            onSwitchToParty={() => setPlatformMode('party')} 
-            onNavigateToArena={(arena) => setPlatformMode(arena)}
+          <Home
+            onCreateAuction={() => setPlatformMode('create-auction')}
+            onCreateBattle={() => setPlatformMode('create-battle')}
+            onJoinRoom={() => {
+              setPendingJoinCode('');
+              setPlatformMode('join-room');
+            }}
+            onOpenDumbCharades={handleOpenDumbCharades}
+            onResumeRoom={(code) => {
+              setActiveRoomCode(code);
+              syncUrlRoomCode(code);
+              setPlatformMode('room-lobby');
+            }}
+            onOpenOfflineAuction={() => {
+              setActivePage('setup');
+              setPlatformMode('auction');
+            }}
+            onOpenOfflineBattle={() => setPlatformMode('battle')}
+          />
+        </div>
+      ) : platformMode === 'create-auction' ? (
+        <div key="create_auction_room" className="transition-opacity duration-300">
+          <CreateAuctionRoomWizard
+            onRoomCreated={(code) => {
+              setActiveRoomCode(code);
+              setPlatformMode('room-lobby');
+            }}
+            onCancel={() => setPlatformMode('home')}
+          />
+        </div>
+      ) : platformMode === 'create-battle' ? (
+        <div key="create_battle_room" className="transition-opacity duration-300">
+          <CreateBattleRoomWizard
+            onRoomCreated={(code) => {
+              setActiveRoomCode(code);
+              setPlatformMode('room-lobby');
+            }}
+            onCancel={() => setPlatformMode('home')}
+          />
+        </div>
+      ) : platformMode === 'join-room' ? (
+        <div key="join_room" className="transition-opacity duration-300">
+          <JoinRoomPage
+            initialRoomCode={pendingJoinCode}
+            onJoinedRoom={(code) => {
+              setActiveRoomCode(code);
+              setPendingJoinCode('');
+              setPlatformMode('room-lobby');
+            }}
+            onBackHome={() => setPlatformMode('home')}
+          />
+        </div>
+      ) : platformMode === 'room-lobby' && activeRoomCode ? (
+        <div key={`room_lobby_${activeRoomCode}`} className="transition-opacity duration-300">
+          <RoomLobby
+            roomCode={activeRoomCode}
+            onLaunchGame={handleLaunchRoomGame}
+            onExitLobby={() => {
+              setActiveRoomCode('');
+              saveActiveRoomCode(null);
+              syncUrlRoomCode(null);
+              setPlatformMode('home');
+            }}
           />
         </div>
       ) : platformMode === 'statistics' ? (
@@ -138,9 +299,11 @@ const MainContent = ({ platformMode, setPlatformMode, rulesTab, setRulesTab, pre
 };
 
 export function AppContent() {
-  const [platformMode, setPlatformMode] = useState('home'); // Start at Home (Alpine Editorial)
+  const [platformMode, setPlatformMode] = useState('home'); // Start at Home (Midnight Obsidian)
   const [previousMode, setPreviousMode] = useState('home');
   const [rulesTab, setRulesTab] = useState('auction');
+  const [activeRoomCode, setActiveRoomCode] = useState('');
+  const [pendingJoinCode, setPendingJoinCode] = useState('');
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [broadcastConfig, setBroadcastConfig] = useState({
     tournamentId: null,
@@ -149,6 +312,35 @@ export function AppContent() {
   });
 
   const { activePage } = useAuction();
+  const { openGameLobby } = usePartyGame();
+
+  // Deep-link & browser refresh recovery for ?room=CODE
+  React.useEffect(() => {
+    const urlCode = extractRoomCodeFromUrl();
+    if (!urlCode) return;
+
+    const sessionId = getOrCreateSessionId();
+    fetchRoomSnapshot(urlCode)
+      .then((snapshot) => {
+        if (!snapshot) {
+          setPendingJoinCode(urlCode);
+          setPlatformMode('join-room');
+          return;
+        }
+        const isAlreadyMember = snapshot.members.some((m) => m.session_id === sessionId);
+        if (isAlreadyMember) {
+          setActiveRoomCode(urlCode);
+          setPlatformMode('room-lobby');
+        } else {
+          setPendingJoinCode(urlCode);
+          setPlatformMode('join-room');
+        }
+      })
+      .catch(() => {
+        setPendingJoinCode(urlCode);
+        setPlatformMode('join-room');
+      });
+  }, []);
 
   React.useEffect(() => {
     const handleOpenRules = (e) => {
@@ -205,6 +397,12 @@ export function AppContent() {
   }, [platformMode]);
 
   const handleModeChange = (mode) => {
+    if (mode === 'dumb-charades') {
+      setPlatformMode('party');
+      const charadesGame = GAME_REGISTRY.find((g) => g.id === 'party_dumb_charades');
+      if (charadesGame) openGameLobby(charadesGame);
+      return;
+    }
     if (mode === 'rules') {
       if (platformMode !== 'rules') {
         setPreviousMode(platformMode);
@@ -232,6 +430,10 @@ export function AppContent() {
           rulesTab={rulesTab}
           setRulesTab={setRulesTab}
           previousMode={previousMode}
+          activeRoomCode={activeRoomCode}
+          setActiveRoomCode={setActiveRoomCode}
+          pendingJoinCode={pendingJoinCode}
+          setPendingJoinCode={setPendingJoinCode}
         />
         <BroadcastMode
           isOpen={isBroadcastOpen}

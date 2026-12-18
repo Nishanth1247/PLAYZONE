@@ -215,43 +215,34 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
         <div className="hidden lg:flex items-center gap-1">
           {/* 1. MAIN WEBSITE NAVIGATION (Midnight Obsidian) */}
           {!isArenaMode ? (
-            <nav className="flex items-center gap-1 font-heading text-xs font-semibold">
+            <nav className="flex items-center gap-1.5 font-heading text-xs font-semibold">
               <button
                 type="button"
                 onClick={() => setPlatformMode('home')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
+                className={`px-3.5 py-1.5 rounded-lg transition-all ${
                   platformMode === 'home'
                     ? 'bg-[#45C4A1]/15 text-[#45C4A1] border border-[#45C4A1]/35 font-bold shadow-sm'
                     : 'text-[#A5B2B8] hover:text-[#EDF2F3] hover:bg-[#1C252D]'
                 }`}
               >
-                HOME
+                Home
               </button>
 
-              <button
-                type="button"
-                onClick={() => setPlatformMode('tournaments')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  platformMode === 'tournaments'
-                    ? 'bg-[#45C4A1]/15 text-[#45C4A1] border border-[#45C4A1]/35 font-bold shadow-sm'
-                    : 'text-[#A5B2B8] hover:text-[#EDF2F3] hover:bg-[#1C252D]'
-                }`}
-              >
-                TOURNAMENTS
-              </button>
-
-              {/* ARENAS DROPDOWN */}
+              {/* CREATE ROOM DROPDOWN */}
               <div className="relative" ref={arenasMenuRef}>
                 <button
                   type="button"
                   onClick={() => setIsArenasMenuOpen(!isArenasMenuOpen)}
-                  className={`flex items-center gap-1 px-3 py-1.5 rounded-lg transition-all ${
-                    isArenasMenuOpen
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg transition-all ${
+                    platformMode === 'create-auction' || platformMode === 'create-battle'
+                      ? 'bg-[#45C4A1]/15 text-[#45C4A1] border border-[#45C4A1]/35 font-bold shadow-sm'
+                      : isArenasMenuOpen
                       ? 'bg-[#1C252D] text-[#EDF2F3]'
                       : 'text-[#A5B2B8] hover:text-[#EDF2F3] hover:bg-[#1C252D]'
                   }`}
                 >
-                  <span>ARENAS</span>
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  <span>Create Room</span>
                   <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isArenasMenuOpen ? 'rotate-180 text-[#45C4A1]' : ''}`} />
                 </button>
 
@@ -262,17 +253,12 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 6, scale: 0.96 }}
                       transition={{ duration: 0.15 }}
-                      className="absolute top-full left-0 mt-2 w-80 rounded-2xl shadow-2xl p-2.5 z-50 border bg-[#1C252D] border-[#34414A]"
+                      className="absolute top-full left-0 mt-2 w-72 rounded-2xl shadow-2xl p-2 z-50 border bg-[#1C252D] border-[#34414A]"
                     >
-                      <div className="px-2 py-1 mb-1 text-[10px] font-mono text-[#788890] uppercase tracking-wider">
-                        Choose Arena
-                      </div>
-
-                      {/* 1. Auction Arena Option */}
                       <button
                         type="button"
                         onClick={() => {
-                          setPlatformMode('auction');
+                          setPlatformMode('create-auction');
                           setIsArenasMenuOpen(false);
                         }}
                         className="w-full text-left p-2.5 rounded-xl flex items-start gap-3 hover:bg-[#15352D]/40 transition-all border border-transparent hover:border-[#244F43]"
@@ -281,21 +267,17 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
                           <Gavel className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="font-heading font-bold text-xs flex items-center gap-1.5 text-[#F5F0E5]">
-                            <span>Auction Arena</span>
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#C5A46D]/20 text-[#C5A46D] border border-[#C5A46D]/30 font-mono">EMERALD</span>
-                          </div>
+                          <div className="font-heading font-bold text-xs text-[#F5F0E5]">Create Auction Room</div>
                           <p className="text-[11px] leading-tight mt-0.5 text-[#B6C5B5]">
-                            Tactical franchise auction with live bidding & hidden ratings.
+                            Live multiplayer bidding with custom teams &amp; purses.
                           </p>
                         </div>
                       </button>
 
-                      {/* 2. Battle Arena Option */}
                       <button
                         type="button"
                         onClick={() => {
-                          setPlatformMode('battle');
+                          setPlatformMode('create-battle');
                           setIsArenasMenuOpen(false);
                         }}
                         className="w-full text-left p-2.5 rounded-xl flex items-start gap-3 hover:bg-[#172744]/40 transition-all mt-1 border border-transparent hover:border-[#2C4468]"
@@ -304,35 +286,9 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
                           <Swords className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="font-heading font-bold text-xs flex items-center gap-1.5 text-[#F0F3F8]">
-                            <span>Battle Arena</span>
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#568BE0]/20 text-[#568BE0] border border-[#568BE0]/30 font-mono">COBALT</span>
-                          </div>
+                          <div className="font-heading font-bold text-xs text-[#F0F3F8]">Create Battle Room</div>
                           <p className="text-[11px] leading-tight mt-0.5 text-[#AAB8CB]">
-                            Head-to-head combat with tactical draft & secret reveals.
-                          </p>
-                        </div>
-                      </button>
-
-                      {/* 3. Party Arena Option */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPlatformMode('party');
-                          setIsArenasMenuOpen(false);
-                        }}
-                        className="w-full text-left p-2.5 rounded-xl flex items-start gap-3 hover:bg-[#302438]/40 transition-all mt-1 border border-transparent hover:border-[#4A3A54]"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-[#1B1521] border border-[#4A3A54] text-[#C77B79] flex items-center justify-center shrink-0">
-                          <Gamepad2 className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <div className="font-heading font-bold text-xs flex items-center gap-1.5 text-[#F5EFF8]">
-                            <span>Party Arena</span>
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#C77B79]/20 text-[#C77B79] border border-[#C77B79]/30 font-mono">PLUM</span>
-                          </div>
-                          <p className="text-[11px] leading-tight mt-0.5 text-[#B3A2BC]">
-                            Local pass-the-laptop Dumb Charades & Who Am I?
+                            Round 1 auction + Round 2 tactical draft &amp; battles.
                           </p>
                         </div>
                       </button>
@@ -343,35 +299,22 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
 
               <button
                 type="button"
-                onClick={() => setPlatformMode('franchises')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  platformMode === 'franchises'
+                onClick={() => setPlatformMode('join-room')}
+                className={`px-3.5 py-1.5 rounded-lg transition-all ${
+                  platformMode === 'join-room' || platformMode === 'room-lobby'
                     ? 'bg-[#45C4A1]/15 text-[#45C4A1] border border-[#45C4A1]/35 font-bold shadow-sm'
                     : 'text-[#A5B2B8] hover:text-[#EDF2F3] hover:bg-[#1C252D]'
                 }`}
               >
-                FRANCHISES
+                Join Room
               </button>
 
               <button
                 type="button"
-                onClick={() => setPlatformMode('statistics')}
-                className={`px-3 py-1.5 rounded-lg transition-all ${
-                  platformMode === 'statistics'
-                    ? 'bg-[#45C4A1]/15 text-[#45C4A1] border border-[#45C4A1]/35 font-bold shadow-sm'
-                    : 'text-[#A5B2B8] hover:text-[#EDF2F3] hover:bg-[#1C252D]'
-                }`}
+                onClick={() => setPlatformMode('dumb-charades')}
+                className="px-3.5 py-1.5 rounded-lg transition-all text-[#C77B79] hover:bg-[#302438]/50"
               >
-                STATISTICS
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenBroadcast}
-                className="px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 text-[#D6A568] hover:bg-[#D6A568]/10"
-              >
-                <Tv className="w-3.5 h-3.5" />
-                <span>BROADCAST</span>
+                Dumb Charades
               </button>
             </nav>
           ) : platformMode === 'auction' ? (
@@ -583,58 +526,37 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
               <button
                 type="button"
                 onClick={() => { setPlatformMode('home'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#EDF2F3] hover:border-[#45C4A1]"
+                className="p-2.5 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#EDF2F3] hover:border-[#45C4A1]"
               >
-                🏠 Home
+                Home
               </button>
               <button
                 type="button"
-                onClick={() => { setPlatformMode('tournaments'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#EDF2F3] hover:border-[#45C4A1]"
+                onClick={() => { setPlatformMode('join-room'); setIsMobileMenuOpen(false); }}
+                className="p-2.5 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#45C4A1] hover:border-[#45C4A1]"
               >
-                🏆 Tournaments
+                Join Room
               </button>
               <button
                 type="button"
-                onClick={() => { setPlatformMode('auction'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#244F43] bg-[#0B211D] text-[#C5A46D]"
+                onClick={() => { setPlatformMode('create-auction'); setIsMobileMenuOpen(false); }}
+                className="p-2.5 rounded-lg font-bold text-left border border-[#244F43] bg-[#0B211D] text-[#C5A46D]"
               >
-                🔨 Auction Arena
+                Create Auction
               </button>
               <button
                 type="button"
-                onClick={() => { setPlatformMode('battle'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#2C4468] bg-[#0A1224] text-[#568BE0]"
+                onClick={() => { setPlatformMode('create-battle'); setIsMobileMenuOpen(false); }}
+                className="p-2.5 rounded-lg font-bold text-left border border-[#2C4468] bg-[#0A1224] text-[#568BE0]"
               >
-                ⚔️ Battle Arena
+                Create Battle
               </button>
               <button
                 type="button"
-                onClick={() => { setPlatformMode('party'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#4A3A54] bg-[#1B1521] text-[#C77B79]"
+                onClick={() => { setPlatformMode('dumb-charades'); setIsMobileMenuOpen(false); }}
+                className="col-span-2 p-2.5 rounded-lg font-bold text-left border border-[#4A3A54] bg-[#1B1521] text-[#C77B79]"
               >
-                🎮 Party Arena
-              </button>
-              <button
-                type="button"
-                onClick={() => { setPlatformMode('franchises'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#EDF2F3] hover:border-[#45C4A1]"
-              >
-                👥 Franchises
-              </button>
-              <button
-                type="button"
-                onClick={() => { setPlatformMode('statistics'); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#EDF2F3] hover:border-[#45C4A1]"
-              >
-                📊 Statistics
-              </button>
-              <button
-                type="button"
-                onClick={() => { handleOpenBroadcast(); setIsMobileMenuOpen(false); }}
-                className="p-2 rounded-lg font-bold text-left border border-[#34414A] bg-[#1C252D] text-[#D6A568]"
-              >
-                📺 Broadcast
+                Dumb Charades
               </button>
             </div>
           </motion.div>
