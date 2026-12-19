@@ -556,7 +556,7 @@ export const DumbCharadesSetup = ({ onLaunchTournament, onBack }) => {
             <div className="flex items-center justify-between">
               <div>
                 <label className="text-xs font-bold font-broadcast uppercase text-battle-muted tracking-wider block">
-                  3. Prompt List Source
+                  4. Prompt List Source
                 </label>
                 <span className="text-[11px] text-battle-muted font-mono">
                   Upload custom tournament file or use built-in catalog

@@ -1,28 +1,25 @@
 /**
- * DARK PLUM & MUTED CORAL - PARTY ARENA THEME
- * Applied to: Party Arena Home, Dumb Charades Setup & Live Gameplay,
- * Who Am I? Setup & Live Gameplay, Party Results, and Party Broadcast.
- * 
- * Cheerful in-person social gaming identity in dark plum & muted coral:
- * Dark plum canvas, deep purple cards, muted coral accents & soft lavender highlights.
+ * ELECTRIC NAVY - PARTY ARENA & DUMB CHARADES THEME
  */
 
 export const partyTheme = {
   id: 'party',
-  name: 'Dark Plum & Muted Coral',
+  name: 'Electric Navy Party',
   colors: {
-    bg: '#1B1521',              // Dark plum floor
-    card: '#302438',            // Deep plum card
-    surfaceSecondary: '#413148',// Plum elevated surface
-    text: '#F5EFF8',            // Soft white with plum tint
-    textSecondary: '#B3A2BC',   // Muted lavender grey
-    accentPrimary: '#C77B79',   // Muted coral
-    accentSecondary: '#A18BC2', // Lavender
-    accentAction: '#D6A568',    // Warm amber
-    border: '#4A3A54',          // Soft plum border
-    badgeBg: '#413148',
-    badgeText: '#F5EFF8',
-    highlight: '#C77B79',
+    bg: '#080F1E',
+    bgSecondary: '#0B1220',
+    card: '#111C33',
+    surfaceSecondary: '#172541',
+    surface: '#172541',
+    text: '#F8FAFC',
+    textSecondary: '#94A3B8',
+    accentPrimary: '#8B5CF6',
+    accentSecondary: '#06B6D4',
+    accentAction: '#2563EB',
+    border: '#1E3258',
+    badgeBg: '#172541',
+    badgeText: '#F8FAFC',
+    highlight: '#8B5CF6',
   },
   typography: {
     fontHeading: '"Outfit", system-ui, sans-serif',
@@ -31,19 +28,19 @@ export const partyTheme = {
     fontMono: '"IBM Plex Mono", monospace',
   },
   shadows: {
-    subtle: '0 2px 6px rgba(0, 0, 0, 0.4)',
-    card: '0 6px 20px -3px rgba(27, 21, 33, 0.6), 0 0 1px 1px rgba(199, 123, 121, 0.1)',
-    elevated: '0 12px 32px -4px rgba(27, 21, 33, 0.8), 0 0 1px 1px rgba(161, 139, 194, 0.18)',
+    subtle: '0 2px 8px rgba(2, 6, 23, 0.45)',
+    card: '0 10px 28px -4px rgba(2, 6, 23, 0.65), 0 0 1px 1px rgba(139, 92, 246, 0.2)',
+    elevated: '0 16px 38px -6px rgba(2, 6, 23, 0.78), 0 0 1px 1px rgba(6, 182, 212, 0.24)',
   },
   cssVars: {
-    '--theme-bg': '#1B1521',
-    '--theme-card': '#302438',
-    '--theme-surface-secondary': '#413148',
-    '--theme-text': '#F5EFF8',
-    '--theme-text-secondary': '#B3A2BC',
-    '--theme-accent-primary': '#C77B79',
-    '--theme-accent-action': '#D6A568',
-    '--theme-accent-secondary': '#A18BC2',
-    '--theme-border': '#4A3A54',
-  }
+    '--theme-bg': '#080F1E',
+    '--theme-card': '#111C33',
+    '--theme-surface-secondary': '#172541',
+    '--theme-text': '#F8FAFC',
+    '--theme-text-secondary': '#94A3B8',
+    '--theme-accent-primary': '#8B5CF6',
+    '--theme-accent-action': '#06B6D4',
+    '--theme-accent-secondary': '#2563EB',
+    '--theme-border': '#1E3258',
+  },
 };

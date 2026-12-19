@@ -341,6 +341,10 @@ export function AppContent() {
   }, []);
 
   React.useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [platformMode]);
+
+  React.useEffect(() => {
     const handleOpenRules = (e) => {
       if (platformMode !== 'rules' && platformMode !== 'franchises') {
         setPreviousMode(platformMode);

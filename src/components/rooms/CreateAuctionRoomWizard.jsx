@@ -191,7 +191,7 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
       {/* Header */}
       <div className="flex items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-[#193B33] border border-[#35574B] text-[#C5A46D]">
+          <div className="w-11 h-11 rounded-2xl flex items-center justify-center bg-[#2563EB]/20 border border-[#2563EB]/45 text-[#06B6D4]">
             <Gavel className="w-5 h-5" />
           </div>
           <div>
@@ -237,7 +237,7 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
               <div className="flex items-center gap-1.5 mb-1">
                 <Icon
                   className="w-3.5 h-3.5 shrink-0"
-                  style={{ color: isActive ? theme.colors.accentPrimary : isDone ? '#58B68C' : theme.colors.textMuted }}
+                  style={{ color: isActive ? '#06B6D4' : isDone ? '#22C55E' : theme.colors.textMuted }}
                 />
                 <span className="font-mono text-[10px]" style={{ color: theme.colors.textMuted }}>
                   0{s.id}

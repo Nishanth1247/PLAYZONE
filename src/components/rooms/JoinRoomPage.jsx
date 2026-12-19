@@ -228,8 +228,8 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                 <div
                   className="w-10 h-10 rounded-xl flex items-center justify-center"
                   style={{
-                    backgroundColor: preview.gameType === 'battle' ? '#172744' : '#193B33',
-                    color: preview.gameType === 'battle' ? '#6198E8' : '#C5A46D',
+                    backgroundColor: preview.gameType === 'battle' ? 'rgba(139, 92, 246, 0.18)' : 'rgba(37, 99, 235, 0.18)',
+                    color: preview.gameType === 'battle' ? '#C4B5FD' : '#06B6D4',
                   }}
                 >
                   {preview.gameType === 'battle' ? <Swords className="w-5 h-5" /> : <Gavel className="w-5 h-5" />}
@@ -250,8 +250,8 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
               <span
                 className="px-2.5 py-1 rounded-full text-[11px] font-heading font-bold uppercase tracking-wider"
                 style={{
-                  backgroundColor: preview.status === 'lobby' ? 'rgba(69, 196, 161, 0.15)' : 'rgba(216, 120, 120, 0.15)',
-                  color: preview.status === 'lobby' ? '#45C4A1' : '#D87878',
+                  backgroundColor: preview.status === 'lobby' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                  color: preview.status === 'lobby' ? '#22C55E' : '#EF4444',
                 }}
               >
                 {preview.status === 'lobby' ? 'Open Lobby' : preview.status}

@@ -418,7 +418,7 @@ export const BattleArenaHome = ({ onSwitchToAuction, onSwitchToParty }) => {
                 <div>• Contenders: <strong className="text-[#F0F3F8]">{teamCount} Teams</strong></div>
                 <div>• Squad Target: <strong className="text-[#F0F3F8]">{squadSize} Fighters/Team</strong></div>
                 <div>• Total Allocation: <strong className="text-emerald-400">{requiredPoolLots} Lots</strong></div>
-                <div>• Team Purse: <strong className="text-[#C5A46D]">₹{startingPurse} Cr</strong></div>
+                <div>• Team Purse: <strong className="text-[#06B6D4]">₹{startingPurse} Cr</strong></div>
               </div>
 
               <div className="pt-2 border-t border-[#394C69]/60 flex items-center justify-between text-[11px]">

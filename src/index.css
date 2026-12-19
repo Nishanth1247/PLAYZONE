@@ -4,29 +4,29 @@
 
 @layer base {
   :root {
-    /* Default: Midnight Obsidian (Main Website) */
-    --theme-bg: #101418;
-    --theme-card: #1C252D;
-    --theme-surface-secondary: #151C22;
-    --theme-card-secondary: #25313A;
-    --theme-elevated: #2B3841;
-    --theme-text: #EDF2F3;
-    --theme-text-secondary: #A5B2B8;
-    --theme-muted: #788890;
-    --theme-accent-primary: #45C4A1;
-    --theme-accent-action: #45C4A1;
-    --theme-accent-secondary: #258C76;
-    --theme-highlight: #D6A568;
-    --theme-border: #34414A;
-    --theme-success: #58B68C;
-    --theme-warning: #E2AE61;
-    --theme-danger: #D87878;
+    /* Unified Electric Navy Design System */
+    --theme-bg: #080F1E;
+    --theme-card: #111C33;
+    --theme-surface-secondary: #0B1220;
+    --theme-card-secondary: #172541;
+    --theme-elevated: #172541;
+    --theme-text: #F8FAFC;
+    --theme-text-secondary: #94A3B8;
+    --theme-muted: #64748B;
+    --theme-accent-primary: #2563EB;
+    --theme-accent-action: #06B6D4;
+    --theme-accent-secondary: #8B5CF6;
+    --theme-highlight: #06B6D4;
+    --theme-border: #1E3258;
+    --theme-success: #22C55E;
+    --theme-warning: #F59E0B;
+    --theme-danger: #EF4444;
 
     /* Legacy mapping for backwards compatibility */
     --color-bg: var(--theme-bg);
     --color-surface: var(--theme-card);
     --color-card: var(--theme-card);
-    --color-elevated: var(--theme-surface-secondary);
+    --color-elevated: var(--theme-card-secondary);
     --color-border: var(--theme-border);
     --color-text: var(--theme-text);
     --color-secondary: var(--theme-text-secondary);
@@ -38,76 +38,37 @@
     --franchise-nagulan: #84977B;
   }
 
-  [data-theme="website"] {
-    --theme-bg: #101418;
-    --theme-card: #1C252D;
-    --theme-surface-secondary: #151C22;
-    --theme-card-secondary: #25313A;
-    --theme-elevated: #2B3841;
-    --theme-text: #EDF2F3;
-    --theme-text-secondary: #A5B2B8;
-    --theme-muted: #788890;
-    --theme-accent-primary: #45C4A1;
-    --theme-accent-action: #45C4A1;
-    --theme-accent-secondary: #258C76;
-    --theme-highlight: #D6A568;
-    --theme-border: #34414A;
-    --theme-success: #58B68C;
-    --theme-warning: #E2AE61;
-    --theme-danger: #D87878;
-  }
-
-  [data-theme="auction"] {
-    --theme-bg: #0B211D;
-    --theme-card: #15352D;
-    --theme-surface-secondary: #20483D;
-    --theme-card-secondary: #20483D;
-    --theme-elevated: #20483D;
-    --theme-text: #F5F0E5;
-    --theme-text-secondary: #B6C5B5;
-    --theme-muted: #8E9E8D;
-    --theme-accent-primary: #C5A46D;
-    --theme-accent-action: #D17B55;
-    --theme-accent-secondary: #B6C5B5;
-    --theme-highlight: #C5A46D;
-    --theme-border: #244F43;
-  }
-
-  [data-theme="battle"] {
-    --theme-bg: #0A1224;
-    --theme-card: #172744;
-    --theme-surface-secondary: #233B5C;
-    --theme-card-secondary: #233B5C;
-    --theme-elevated: #293D5C;
-    --theme-text: #F0F3F8;
-    --theme-text-secondary: #AAB8CB;
-    --theme-muted: #7E8D9F;
-    --theme-accent-primary: #568BE0;
-    --theme-accent-action: #C5A46D;
-    --theme-accent-secondary: #AAB8CB;
-    --theme-highlight: #568BE0;
-    --theme-border: #2C4468;
+  [data-theme="website"],
+  [data-theme="auction"],
+  [data-theme="onlineAuction"],
+  [data-theme="battle"],
+  [data-theme="party"] {
+    --theme-bg: #080F1E;
+    --theme-card: #111C33;
+    --theme-surface-secondary: #0B1220;
+    --theme-card-secondary: #172541;
+    --theme-elevated: #172541;
+    --theme-text: #F8FAFC;
+    --theme-text-secondary: #94A3B8;
+    --theme-muted: #64748B;
+    --theme-accent-primary: #2563EB;
+    --theme-accent-action: #06B6D4;
+    --theme-accent-secondary: #8B5CF6;
+    --theme-highlight: #06B6D4;
+    --theme-border: #1E3258;
+    --theme-success: #22C55E;
+    --theme-warning: #F59E0B;
+    --theme-danger: #EF4444;
   }
 
   [data-theme="party"] {
-    --theme-bg: #1B1521;
-    --theme-card: #302438;
-    --theme-surface-secondary: #413148;
-    --theme-card-secondary: #413148;
-    --theme-elevated: #493952;
-    --theme-text: #F5EFF8;
-    --theme-text-secondary: #B3A2BC;
-    --theme-muted: #8F7F98;
-    --theme-accent-primary: #C77B79;
-    --theme-accent-action: #D6A568;
-    --theme-accent-secondary: #A18BC2;
-    --theme-highlight: #C77B79;
-    --theme-border: #4A3A54;
+    --theme-accent-primary: #8B5CF6;
+    --theme-highlight: #8B5CF6;
   }
 
   body {
-    background-color: var(--theme-bg, #101418);
-    color: var(--theme-text, #EDF2F3);
+    background-color: var(--theme-bg, #080F1E);
+    color: var(--theme-text, #F8FAFC);
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
     overflow-x: hidden;
   }
@@ -118,204 +79,142 @@
     height: 6px;
   }
   ::-webkit-scrollbar-track {
-    background: transparent;
+    background: #080F1E;
   }
   ::-webkit-scrollbar-thumb {
-    background: var(--theme-border, #34414A);
+    background: #1E3258;
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--theme-accent-primary, #45C4A1);
+    background: #2563EB;
   }
 }
 
 @layer components {
-  /* Subtle dark structural pattern */
+  /* Subtle dark cyber-grid pattern */
   .bg-grid-pattern {
     background-size: 32px 32px;
-    background-image: 
-      linear-gradient(to right, rgba(255, 255, 255, 0.02) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+    background-image:
+      linear-gradient(to right, rgba(37, 99, 235, 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(6, 182, 212, 0.04) 1px, transparent 1px);
   }
 
-  /* Structural Panels adapted dynamically to active theme */
+  /* Structural Panels adapted to Electric Navy */
   .battle-panel {
-    background: var(--theme-card, #1C252D);
-    border: 1px solid var(--theme-border, #34414A);
-    color: var(--theme-text, #EDF2F3);
-    box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.5);
+    background: var(--theme-card, #111C33);
+    border: 1px solid var(--theme-border, #1E3258);
+    color: var(--theme-text, #F8FAFC);
+    box-shadow: 0 10px 28px -6px rgba(2, 6, 23, 0.65);
   }
 
   .battle-panel-interactive {
-    background: var(--theme-card, #1C252D);
-    border: 1px solid var(--theme-border, #34414A);
-    color: var(--theme-text, #EDF2F3);
-    transition: all 0.15s ease-in-out;
+    background: var(--theme-card, #111C33);
+    border: 1px solid var(--theme-border, #1E3258);
+    color: var(--theme-text, #F8FAFC);
+    transition: all 0.2s ease-out;
   }
 
   .battle-panel-interactive:hover {
-    background: var(--theme-surface-secondary, #25313A);
-    border-color: var(--theme-accent-primary, #45C4A1);
-    transform: translateY(-1px);
+    background: var(--theme-card-secondary, #172541);
+    border-color: #2563EB;
+    box-shadow: 0 12px 30px -8px rgba(37, 99, 235, 0.28);
+    transform: translateY(-2px);
   }
 
   /* Theme helper classes */
-  .theme-bg {
-    background-color: var(--theme-bg);
-  }
-  .theme-card {
-    background-color: var(--theme-card);
-  }
-  .theme-surface {
-    background-color: var(--theme-surface-secondary);
-  }
-  .theme-border {
-    border-color: var(--theme-border);
-  }
-  .theme-text {
-    color: var(--theme-text);
-  }
-  .theme-text-muted {
-    color: var(--theme-text-secondary);
-  }
-  .theme-accent-primary {
-    color: var(--theme-accent-primary);
-  }
-  .theme-accent-action {
-    color: var(--theme-accent-action);
-  }
+  .theme-bg { background-color: var(--theme-bg); }
+  .theme-card { background-color: var(--theme-card); }
+  .theme-surface { background-color: var(--theme-card-secondary); }
+  .theme-border { border-color: var(--theme-border); }
+  .theme-text { color: var(--theme-text); }
+  .theme-text-muted { color: var(--theme-text-secondary); }
+  .theme-accent-primary { color: var(--theme-accent-primary); }
+  .theme-accent-action { color: var(--theme-accent-action); }
 
   /* ========================================================================= */
-  /* SYSTEMIC THEME ADAPTATION OVERRIDES                                       */
-  /* Ensures existing hardcoded Tailwind utility classes inherit section tokens */
+  /* SYSTEMIC ELECTRIC NAVY ADAPTATION ACROSS LEGACY COMPONENTS                */
+  /* Automatically upgrades legacy Midnight Obsidian, Emerald, Cobalt & Plum   */
+  /* hardcoded classes to the unified Electric Navy palette without breaking   */
+  /* franchise-specific colors.                                                */
   /* ========================================================================= */
-
-  /* 1. MIDNIGHT OBSIDIAN (Main Website) */
-  [data-theme="website"] .bg-\[\#111827\],
-  [data-theme="website"] .bg-battle-bg {
-    background-color: #101418 !important;
-  }
-  [data-theme="website"] .bg-\[\#222F43\],
-  [data-theme="website"] .bg-battle-surface {
-    background-color: #1C252D !important;
-  }
-  [data-theme="website"] .bg-\[\#2C394C\],
-  [data-theme="website"] .bg-battle-elevated {
-    background-color: #25313A !important;
-  }
-  [data-theme="website"] .border-\[\#39465A\],
-  [data-theme="website"] .border-battle-border {
-    border-color: #34414A !important;
-  }
-  [data-theme="website"] .text-\[\#F5F3EE\],
-  [data-theme="website"] .text-white {
-    color: #EDF2F3 !important;
-  }
-  [data-theme="website"] .text-\[\#AEB9CC\],
-  [data-theme="website"] .text-\[\#7E8B9F\],
-  [data-theme="website"] .text-battle-muted {
-    color: #A5B2B8 !important;
+  [data-theme] .bg-\[\#101418\],
+  [data-theme] .bg-\[\#111827\],
+  [data-theme] .bg-\[\#0B211D\],
+  [data-theme] .bg-\[\#102C27\],
+  [data-theme] .bg-\[\#0A1224\],
+  [data-theme] .bg-\[\#1B1521\],
+  [data-theme] .bg-battle-bg {
+    background-color: #080F1E !important;
   }
 
-  /* 2. EMERALD & IVORY (Auction Arena) */
-  [data-theme="auction"] .bg-\[\#111827\],
-  [data-theme="auction"] .bg-battle-bg {
-    background-color: #0B211D !important;
-  }
-  [data-theme="auction"] .bg-\[\#222F43\],
-  [data-theme="auction"] .bg-battle-surface {
-    background-color: #15352D !important;
-  }
-  [data-theme="auction"] .bg-\[\#2C394C\],
-  [data-theme="auction"] .bg-battle-elevated {
-    background-color: #20483D !important;
-  }
-  [data-theme="auction"] .border-\[\#39465A\],
-  [data-theme="auction"] .border-battle-border {
-    border-color: #244F43 !important;
-  }
-  [data-theme="auction"] .text-\[\#F5F3EE\],
-  [data-theme="auction"] .text-white {
-    color: #F5F0E5 !important;
-  }
-  [data-theme="auction"] .text-\[\#AEB9CC\],
-  [data-theme="auction"] .text-\[\#7E8B9F\],
-  [data-theme="auction"] .text-battle-muted {
-    color: #B6C5B5 !important;
+  [data-theme] .bg-\[\#151C22\] {
+    background-color: #0B1220 !important;
   }
 
-  /* 3. MIDNIGHT COBALT & STEEL (Battle Arena) */
-  [data-theme="battle"] .bg-\[\#111827\],
-  [data-theme="battle"] .bg-battle-bg {
-    background-color: #0A1224 !important;
-  }
-  [data-theme="battle"] .bg-\[\#222F43\],
-  [data-theme="battle"] .bg-battle-surface {
-    background-color: #172744 !important;
-  }
-  [data-theme="battle"] .bg-\[\#2C394C\],
-  [data-theme="battle"] .bg-battle-elevated {
-    background-color: #233B5C !important;
-  }
-  [data-theme="battle"] .border-\[\#39465A\],
-  [data-theme="battle"] .border-battle-border {
-    border-color: #2C4468 !important;
-  }
-  [data-theme="battle"] .text-\[\#F5F3EE\],
-  [data-theme="battle"] .text-white {
-    color: #F0F3F8 !important;
-  }
-  [data-theme="battle"] .text-\[\#AEB9CC\],
-  [data-theme="battle"] .text-\[\#7E8B9F\],
-  [data-theme="battle"] .text-battle-muted {
-    color: #AAB8CB !important;
+  [data-theme] .bg-\[\#1C252D\],
+  [data-theme] .bg-\[\#222F43\],
+  [data-theme] .bg-\[\#15352D\],
+  [data-theme] .bg-\[\#193B33\],
+  [data-theme] .bg-\[\#172744\],
+  [data-theme] .bg-\[\#302438\],
+  [data-theme] .bg-battle-surface {
+    background-color: #111C33 !important;
   }
 
-  /* 4. DARK PLUM & MUTED CORAL (Party Arena) */
-  [data-theme="party"] .bg-\[\#111827\],
-  [data-theme="party"] .bg-battle-bg {
-    background-color: #1B1521 !important;
+  [data-theme] .bg-\[\#25313A\],
+  [data-theme] .bg-\[\#2B3841\],
+  [data-theme] .bg-\[\#2C394C\],
+  [data-theme] .bg-\[\#20483D\],
+  [data-theme] .bg-\[\#244A40\],
+  [data-theme] .bg-\[\#233B5C\],
+  [data-theme] .bg-\[\#413148\],
+  [data-theme] .bg-battle-elevated {
+    background-color: #172541 !important;
   }
-  [data-theme="party"] .bg-\[\#222F43\],
-  [data-theme="party"] .bg-battle-surface {
-    background-color: #302438 !important;
+
+  [data-theme] .border-\[\#34414A\],
+  [data-theme] .border-\[\#39465A\],
+  [data-theme] .border-\[\#244F43\],
+  [data-theme] .border-\[\#35574B\],
+  [data-theme] .border-\[\#2C4468\],
+  [data-theme] .border-\[\#4A3A54\],
+  [data-theme] .border-battle-border {
+    border-color: #1E3258 !important;
   }
-  [data-theme="party"] .bg-\[\#2C394C\],
-  [data-theme="party"] .bg-battle-elevated {
-    background-color: #413148 !important;
+
+  [data-theme] .text-\[\#EDF2F3\],
+  [data-theme] .text-\[\#F5F3EE\],
+  [data-theme] .text-\[\#F5F0E5\],
+  [data-theme] .text-\[\#F0F3F8\],
+  [data-theme] .text-\[\#F5EFF8\] {
+    color: #F8FAFC !important;
   }
-  [data-theme="party"] .border-\[\#39465A\],
-  [data-theme="party"] .border-battle-border {
-    border-color: #4A3A54 !important;
-  }
-  [data-theme="party"] .text-\[\#F5F3EE\],
-  [data-theme="party"] .text-white {
-    color: #F5EFF8 !important;
-  }
-  [data-theme="party"] .text-\[\#AEB9CC\],
-  [data-theme="party"] .text-\[\#7E8B9F\],
-  [data-theme="party"] .text-battle-muted {
-    color: #B3A2BC !important;
+
+  [data-theme] .text-\[\#A5B2B8\],
+  [data-theme] .text-\[\#AEB9CC\],
+  [data-theme] .text-\[\#7E8B9F\],
+  [data-theme] .text-\[\#788890\],
+  [data-theme] .text-\[\#B6C5B5\],
+  [data-theme] .text-\[\#AAB8CB\],
+  [data-theme] .text-\[\#B3A2BC\],
+  [data-theme] .text-battle-muted {
+    color: #94A3B8 !important;
   }
 
   /* Typography utilities */
   .font-heading {
     font-family: 'Outfit', system-ui, sans-serif;
   }
-
   .font-title {
     font-family: 'Barlow Condensed', sans-serif;
     letter-spacing: 0.02em;
   }
-
   .font-sans {
     font-family: 'DM Sans', system-ui, sans-serif;
   }
-
   .font-mono {
     font-family: 'IBM Plex Mono', monospace;
   }
-
   .font-broadcast {
     font-family: 'Outfit', system-ui, sans-serif;
     letter-spacing: 0.01em;

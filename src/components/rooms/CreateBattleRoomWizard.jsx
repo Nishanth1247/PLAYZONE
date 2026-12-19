@@ -242,7 +242,7 @@ export const CreateBattleRoomWizard = ({ onRoomCreated, onCancel }) => {
               <div className="flex items-center gap-1.5 mb-1">
                 <Icon
                   className="w-3.5 h-3.5 shrink-0"
-                  style={{ color: isActive ? '#6198E8' : isDone ? '#58B68C' : theme.colors.textMuted }}
+                  style={{ color: isActive ? '#8B5CF6' : isDone ? '#22C55E' : theme.colors.textMuted }}
                 />
                 <span className="font-mono text-[10px]" style={{ color: theme.colors.textMuted }}>
                   0{s.id}

@@ -1,34 +1,35 @@
 /**
- * MIDNIGHT OBSIDIAN - MAIN WEBSITE THEME
- * Applied to: Home, Tournament Hub, Tournament Details, Tournament Creation Wizard,
- * Franchise Manager, Statistics & Records, Season Manager, Rules, and non-arena pages.
- * 
- * Distinct sports-tech & gaming management visual identity:
- * Midnight Obsidian + Electric Jade with warm amber highlights.
+ * ELECTRIC NAVY - MAIN WEBSITE THEME
+ * Unified esports & gaming platform identity across PLAYZONE:
+ * Deep Navy (#080F1E / #0B1220), Card (#111C33), Elevated (#172541),
+ * Primary Blue (#2563EB), Bright Cyan (#06B6D4), Vibrant Violet (#8B5CF6).
  */
 
 export const websiteTheme = {
   id: 'website',
-  name: 'Midnight Obsidian',
+  name: 'Electric Navy',
   colors: {
-    bg: '#101418',              // Midnight black
-    surfaceSecondary: '#151C22',// Deep graphite
-    card: '#1C252D',            // Obsidian slate
-    cardSecondary: '#25313A',   // Dark steel
-    elevated: '#2B3841',        // Graphite surface
-    text: '#EDF2F3',            // Soft silver-white
-    textSecondary: '#A5B2B8',   // Muted silver
-    mutedText: '#788890',       // Slate grey
-    accentPrimary: '#45C4A1',   // Electric jade
-    accentSecondary: '#258C76', // Deep jade
-    accentAction: '#45C4A1',    // Electric jade for primary action
-    highlight: '#D6A568',       // Warm amber
-    border: '#34414A',          // Subtle graphite
-    success: '#58B68C',         // Muted green
-    warning: '#E2AE61',         // Warm amber
-    danger: '#D87878',          // Muted coral
-    badgeBg: '#25313A',
-    badgeText: '#EDF2F3',
+    bg: '#080F1E',
+    bgSecondary: '#0B1220',
+    surfaceSecondary: '#0B1220',
+    surface: '#172541',
+    card: '#111C33',
+    cardSecondary: '#172541',
+    elevated: '#172541',
+    text: '#F8FAFC',
+    textSecondary: '#94A3B8',
+    mutedText: '#64748B',
+    accentPrimary: '#2563EB',
+    accentSecondary: '#8B5CF6',
+    accentAction: '#06B6D4',
+    accentHighlight: '#06B6D4',
+    highlight: '#06B6D4',
+    border: '#1E3258',
+    success: '#22C55E',
+    warning: '#F59E0B',
+    danger: '#EF4444',
+    badgeBg: '#172541',
+    badgeText: '#F8FAFC',
   },
   typography: {
     fontHeading: '"Outfit", system-ui, sans-serif',
@@ -37,26 +38,26 @@ export const websiteTheme = {
     fontMono: '"IBM Plex Mono", monospace',
   },
   shadows: {
-    subtle: '0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.25)',
-    card: '0 4px 20px -2px rgba(0, 0, 0, 0.5), 0 0 1px 1px rgba(52, 65, 74, 0.35)',
-    elevated: '0 12px 32px -4px rgba(0, 0, 0, 0.7), 0 0 1px 1px rgba(69, 196, 161, 0.12)',
+    subtle: '0 2px 8px rgba(2, 6, 23, 0.45)',
+    card: '0 10px 28px -4px rgba(2, 6, 23, 0.65), 0 0 1px 1px rgba(37, 99, 235, 0.16)',
+    elevated: '0 16px 38px -6px rgba(2, 6, 23, 0.78), 0 0 1px 1px rgba(6, 182, 212, 0.24)',
   },
   cssVars: {
-    '--theme-bg': '#101418',
-    '--theme-card': '#1C252D',
-    '--theme-surface-secondary': '#151C22',
-    '--theme-card-secondary': '#25313A',
-    '--theme-elevated': '#2B3841',
-    '--theme-text': '#EDF2F3',
-    '--theme-text-secondary': '#A5B2B8',
-    '--theme-muted': '#788890',
-    '--theme-accent-primary': '#45C4A1',
-    '--theme-accent-action': '#45C4A1',
-    '--theme-accent-secondary': '#258C76',
-    '--theme-highlight': '#D6A568',
-    '--theme-border': '#34414A',
-    '--theme-success': '#58B68C',
-    '--theme-warning': '#E2AE61',
-    '--theme-danger': '#D87878',
-  }
+    '--theme-bg': '#080F1E',
+    '--theme-card': '#111C33',
+    '--theme-surface-secondary': '#0B1220',
+    '--theme-card-secondary': '#172541',
+    '--theme-elevated': '#172541',
+    '--theme-text': '#F8FAFC',
+    '--theme-text-secondary': '#94A3B8',
+    '--theme-muted': '#64748B',
+    '--theme-accent-primary': '#2563EB',
+    '--theme-accent-action': '#06B6D4',
+    '--theme-accent-secondary': '#8B5CF6',
+    '--theme-highlight': '#06B6D4',
+    '--theme-border': '#1E3258',
+    '--theme-success': '#22C55E',
+    '--theme-warning': '#F59E0B',
+    '--theme-danger': '#EF4444',
+  },
 };

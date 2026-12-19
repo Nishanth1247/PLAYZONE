@@ -178,7 +178,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
           <div className="space-y-2">
             <span
               className="inline-block px-3 py-1 rounded-full text-[11px] font-heading font-bold uppercase tracking-wider"
-              style={{ backgroundColor: 'rgba(214, 165, 104, 0.16)', color: '#D6A568' }}
+              style={{ backgroundColor: 'rgba(245, 158, 11, 0.16)', color: '#F59E0B' }}
             >
               Pending Host Approval
             </span>
@@ -530,10 +530,10 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
       {isHost && pendingMembers.length > 0 && (
         <div
           className="rounded-3xl border p-5 space-y-3"
-          style={{ backgroundColor: 'rgba(214, 165, 104, 0.08)', borderColor: 'rgba(214, 165, 104, 0.45)' }}
+          style={{ backgroundColor: 'rgba(245, 158, 11, 0.08)', borderColor: 'rgba(245, 158, 11, 0.45)' }}
         >
           <div className="flex items-center justify-between">
-            <h2 className="font-heading font-bold text-sm uppercase tracking-wider" style={{ color: '#D6A568' }}>
+            <h2 className="font-heading font-bold text-sm uppercase tracking-wider" style={{ color: '#F59E0B' }}>
               Pending Join Requests ({pendingMembers.length})
             </h2>
             <span className="text-[11px]" style={{ color: theme.colors.textSecondary }}>
@@ -562,7 +562,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                     disabled={busyAction}
                     onClick={() => handleHostApproveMember(reqMember)}
                     className="px-3 py-1.5 rounded-xl text-xs font-heading font-bold cursor-pointer"
-                    style={{ backgroundColor: '#58B68C', color: '#101418' }}
+                    style={{ backgroundColor: '#22C55E', color: '#080F1E' }}
                   >
                     Approve
                   </button>
@@ -602,9 +602,9 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                 onClick={handleToggleReady}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-heading font-bold cursor-pointer border"
                 style={{
-                  backgroundColor: currentMember.is_ready ? 'rgba(88, 182, 140, 0.16)' : theme.colors.surface,
-                  borderColor: currentMember.is_ready ? '#58B68C' : theme.colors.border,
-                  color: currentMember.is_ready ? '#58B68C' : theme.colors.text,
+                  backgroundColor: currentMember.is_ready ? 'rgba(34, 197, 94, 0.16)' : theme.colors.surface,
+                  borderColor: currentMember.is_ready ? '#22C55E' : theme.colors.border,
+                  color: currentMember.is_ready ? '#22C55E' : theme.colors.text,
                 }}
               >
                 {currentMember.is_ready ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Circle className="w-3.5 h-3.5" />}
@@ -659,7 +659,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className="inline-flex items-center gap-1 text-[11px] font-mono"
-                      style={{ color: isOnline ? '#58B68C' : theme.colors.textMuted }}
+                      style={{ color: isOnline ? '#22C55E' : theme.colors.textMuted }}
                     >
                       {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
                       {isOnline ? 'Online' : 'Offline'}
@@ -668,8 +668,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                     <span
                       className="px-2.5 py-0.5 rounded-full text-[10px] font-heading font-bold uppercase"
                       style={{
-                        backgroundColor: member.is_ready ? 'rgba(88, 182, 140, 0.16)' : 'rgba(165, 178, 184, 0.12)',
-                        color: member.is_ready ? '#58B68C' : theme.colors.textSecondary,
+                        backgroundColor: member.is_ready ? 'rgba(34, 197, 94, 0.16)' : 'rgba(148, 163, 184, 0.12)',
+                        color: member.is_ready ? '#22C55E' : theme.colors.textSecondary,
                       }}
                     >
                       {member.is_ready ? 'Ready' : 'Waiting'}

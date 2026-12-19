@@ -91,8 +91,8 @@ export const CopyContentPromptCard = ({
       />
 
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative z-10">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-col gap-3 relative z-10">
+        <div className="flex items-start gap-3 min-w-0">
           <div 
             className="w-10 h-10 rounded-2xl flex items-center justify-center shadow-sm flex-shrink-0 border"
             style={{ 
@@ -103,8 +103,8 @@ export const CopyContentPromptCard = ({
           >
             <Bot className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2 mb-0.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 mb-1">
               <Badge 
                 variant="cyan" 
                 className="text-[10px] font-mono py-0"
@@ -112,11 +112,11 @@ export const CopyContentPromptCard = ({
               >
                 {badgeText}
               </Badge>
-              <span className="text-[11px] font-mono text-battle-muted">
+              <span className="text-[11px] font-mono text-battle-muted whitespace-nowrap">
                 100% Offline • Zero API Keys
               </span>
             </div>
-            <h3 className="font-broadcast font-bold text-lg text-white tracking-wide">
+            <h3 className="font-broadcast font-bold text-base sm:text-lg text-white tracking-wide">
               {title}
             </h3>
           </div>
@@ -127,11 +127,11 @@ export const CopyContentPromptCard = ({
           variant="primary"
           size="md"
           onClick={handleCopyPrompt}
-          className="font-broadcast text-xs font-black shadow-glow flex items-center justify-center gap-2 flex-shrink-0"
+          className="font-broadcast text-xs font-bold shadow-lg flex items-center justify-center gap-2 w-full sm:w-auto self-start"
           style={{
-            backgroundColor: copied ? '#10B981' : accentColor,
-            borderColor: copied ? '#10B981' : accentColor,
-            color: '#080A12',
+            background: copied ? '#22C55E' : `linear-gradient(135deg, ${accentColor}, #2563EB)`,
+            borderColor: copied ? '#22C55E' : accentColor,
+            color: '#FFFFFF',
           }}
         >
           {copied ? (
