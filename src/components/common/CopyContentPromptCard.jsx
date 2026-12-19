@@ -28,7 +28,7 @@ export const CopyContentPromptCard = ({
   description = 'Generate a custom collection using ChatGPT. Copy our tailored prompt, paste it into ChatGPT, download your JSON file, and import it here.',
   promptText = '',
   targetGame = 'Party Arena',
-  badgeText = 'OFFLINE PROMPT GENERATOR',
+  badgeText = 'LOCAL PROMPT GENERATOR',
   accentColor = '#00D9FF',
 }) => {
   const [copied, setCopied] = useState(false);
@@ -113,7 +113,7 @@ export const CopyContentPromptCard = ({
                 {badgeText}
               </Badge>
               <span className="text-[11px] font-mono text-battle-muted whitespace-nowrap">
-                100% Offline • Zero API Keys
+                100% Local • Zero API Keys
               </span>
             </div>
             <h3 className="font-broadcast font-bold text-base sm:text-lg text-white tracking-wide">

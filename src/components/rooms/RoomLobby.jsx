@@ -662,7 +662,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                       style={{ color: isOnline ? '#22C55E' : theme.colors.textMuted }}
                     >
                       {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-                      {isOnline ? 'Online' : 'Offline'}
+                      {isOnline ? 'Online' : 'Away'}
                     </span>
 
                     <span

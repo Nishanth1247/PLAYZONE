@@ -481,7 +481,7 @@ export const ChampionshipCeremony = ({
 
       {/* 3. BOTTOM FOOTER HINT */}
       <div className="pt-3 border-t border-[#39465A] flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-heading text-[#AEB9CC]">
-        <span>Pass-and-Play Offline Presentation • Press Left/Right arrows or use buttons to navigate ceremony</span>
+        <span>Local Presentation • Press Left/Right arrows or use buttons to navigate ceremony</span>
         <button
           onClick={handleReplay}
           className="flex items-center gap-1 text-[#D4B879] hover:text-[#F5F3EE] transition-colors"

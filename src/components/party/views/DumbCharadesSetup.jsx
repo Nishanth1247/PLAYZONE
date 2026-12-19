@@ -26,6 +26,7 @@ import { DUMB_CHARADES_TAMIL, DUMB_CHARADES_MCU } from '../../../services/party/
 import { getSavedDumbCharadesState, clearDumbCharadesState, createDumbCharadesTournament } from '../../../services/party/dumbCharadesEngine';
 import { CopyContentPromptCard } from '../../common/CopyContentPromptCard';
 import { ImportTemplateHelper } from '../../common/ImportTemplateHelper';
+import { ChatGPTImportGenerator } from '../../common/ChatGPTImportGenerator';
 import { DUMB_CHARADES_CHATGPT_PROMPT } from '../../../services/chatGptPrompts';
 import { openGameRules } from '../../rules/GameRules';
 import { toast } from 'sonner';
@@ -577,7 +578,8 @@ export const DumbCharadesSetup = ({ onLaunchTournament, onBack }) => {
               )}
             </div>
 
-            {/* Downloadable Sample Templates */}
+            {/* Custom ChatGPT Import File Generator & Downloadable Sample Templates */}
+            <ChatGPTImportGenerator defaultGameType="charades" defaultCount={20} />
             <ImportTemplateHelper mode="charades" />
 
             {/* CREATE YOUR OWN PROMPT COLLECTION — Copy Content Prompt Card */}

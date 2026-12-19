@@ -86,10 +86,10 @@ export const Home = ({
       accent: '#06B6D4',
       gradient: 'from-[#2563EB] to-[#06B6D4]',
       borderGlow: 'border-[#06B6D4]/40',
-      badge: 'Online + Offline',
+      badge: 'Online + Local',
       ctaLabel: 'Play Auction Arena',
       onPrimary: onCreateAuction,
-      secondaryLabel: 'Offline Pass-and-Play',
+      secondaryLabel: 'Local Multiplayer',
       onSecondary: onOpenOfflineAuction,
       visualStats: [
         { label: 'Bidding Mode', value: 'Real-Time' },
@@ -114,10 +114,10 @@ export const Home = ({
       accent: '#8B5CF6',
       gradient: 'from-[#2563EB] to-[#8B5CF6]',
       borderGlow: 'border-[#8B5CF6]/40',
-      badge: 'Online + Offline',
+      badge: 'Online + Local',
       ctaLabel: 'Play Battle Arena',
       onPrimary: onCreateBattle,
-      secondaryLabel: 'Offline Battle Mode',
+      secondaryLabel: 'Local Play',
       onSecondary: onOpenOfflineBattle,
       visualStats: [
         { label: 'Stages', value: '2-Round Clash' },
@@ -134,7 +134,7 @@ export const Home = ({
       description:
         'Built for living rooms, hostels, and watch parties. Rotate teams on a single device with privacy-shielded prompt reveals, live streak multipliers, and instant scoreboards.',
       features: [
-        'Zero setup friction — play offline in seconds',
+        'Zero setup friction — play locally in seconds',
         'Pass-the-laptop privacy screen protects secret prompts',
         'Custom prompt collections & downloadable templates',
       ],

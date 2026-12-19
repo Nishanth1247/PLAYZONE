@@ -127,7 +127,7 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
               </div>
               <span className="text-[9px] font-mono tracking-widest uppercase block text-[#94A3B8]">
                 {platformMode === 'auction'
-                  ? 'Auction Arena • Offline'
+                  ? 'Auction Arena • Local Play'
                   : platformMode === 'online-auction'
                   ? 'Online Auction • Live'
                   : platformMode === 'battle'

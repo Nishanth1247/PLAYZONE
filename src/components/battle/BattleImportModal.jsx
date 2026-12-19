@@ -20,6 +20,7 @@ import { Badge } from '../ui/Badge';
 import { validateBattleTournamentJSON } from '../../services/battleImportService';
 import { CreateWithChatGPTCard } from '../common/CreateWithChatGPTCard';
 import { ImportTemplateHelper } from '../common/ImportTemplateHelper';
+import { ChatGPTImportGenerator } from '../common/ChatGPTImportGenerator';
 import { BATTLE_ARENA_CHATGPT_PROMPT } from '../../services/chatGptPrompts';
 import { ImportConfigForm } from '../custom/ImportConfigForm';
 import { extractImportTournamentDefaults } from '../../services/importConfigService';
@@ -260,8 +261,9 @@ export const BattleImportModal = ({
           </div>
         ) : (
           <>
-            {/* Section: Download Starter Templates */}
-            <div className="mb-5 relative z-10">
+            {/* Section: Custom ChatGPT Import File Generator & Sample Templates */}
+            <div className="mb-5 space-y-4 relative z-10">
+              <ChatGPTImportGenerator defaultGameType="battle" defaultCount={Math.max(16, requiredLots)} />
               <ImportTemplateHelper mode="players" />
             </div>
 

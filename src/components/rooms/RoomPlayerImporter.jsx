@@ -3,6 +3,7 @@ import { Upload, FileText, AlertTriangle, CheckCircle2, Users, Eye, EyeOff } fro
 import { parseBattleTournamentInput } from '../../services/battleImportService';
 import { useTheme } from '../../theme/ThemeProvider';
 import { ImportTemplateHelper } from '../common/ImportTemplateHelper';
+import { ChatGPTImportGenerator } from '../common/ChatGPTImportGenerator';
 
 export const RoomPlayerImporter = ({
   gameType = 'auction',
@@ -66,6 +67,10 @@ export const RoomPlayerImporter = ({
 
   return (
     <div className="space-y-4">
+      <ChatGPTImportGenerator
+        defaultGameType={gameType === 'battle' ? 'battle' : 'auction'}
+        defaultCount={Math.max(12, requiredCount)}
+      />
       <ImportTemplateHelper mode="players" />
 
       <div

@@ -55,8 +55,8 @@ export const ImportTemplateHelper = ({ mode = 'players' }) => {
     : ['name,role,basePrice,rating', ...SAMPLE_PLAYERS.map((p) => `${p.name},${p.role},${p.basePrice},${p.rating}`)].join('\n');
 
   const sampleTxt = isCharades
-    ? SAMPLE_CHARADES.map((p) => `${p.title} | ${p.category} | ${p.difficulty}`).join('\n')
-    : SAMPLE_PLAYERS.map((p) => `${p.name}, ${p.role}, ${p.basePrice}, ${p.rating}`).join('\n');
+    ? SAMPLE_CHARADES.map((p) => p.title).join('\n')
+    : SAMPLE_PLAYERS.map((p) => `${p.name}, ${p.rating}, ${p.basePrice}, ${p.role}`).join('\n');
 
   return (
     <div className="rounded-2xl border border-[#1E3258] bg-[#0B1220] p-4 space-y-3">

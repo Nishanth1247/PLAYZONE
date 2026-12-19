@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { toast } from 'sonner';
 import {
   Gavel,
@@ -44,6 +45,7 @@ const ACTION_FEEDBACK = {
 };
 
 export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
+  const prefersReducedMotion = useReducedMotion();
   const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -346,48 +348,55 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
         </div>
 
         {/* LAST AUTO-SETTLEMENT ANNOUNCEMENT BANNER */}
-        {lastSettlement && phase === 'live' && (
-          <div
-            className="rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-all"
-            style={{
-              backgroundColor: lastSettlement.type === 'unsold' ? 'rgba(245, 158, 11, 0.10)' : 'rgba(34, 197, 94, 0.10)',
-              borderColor: lastSettlement.type === 'unsold' ? 'rgba(245, 158, 11, 0.45)' : 'rgba(34, 197, 94, 0.45)',
-            }}
-          >
-            <div className="flex items-center gap-2.5 text-xs sm:text-sm">
-              {lastSettlement.type === 'unsold' ? (
-                <XCircle className="w-5 h-5 text-[#F59E0B] shrink-0" />
-              ) : (
-                <Sparkles className="w-5 h-5 text-[#22C55E] shrink-0" />
-              )}
-              <span>
-                <strong className={lastSettlement.type === 'unsold' ? 'text-[#F59E0B]' : 'text-[#22C55E]'}>
-                  {lastSettlement.type === 'unsold' ? 'PREVIOUS LOT UNSOLD:' : 'PREVIOUS LOT SOLD:'}
-                </strong>{' '}
-                <strong className="text-[#F8FAFC]">{lastSettlement.playerName}</strong>
-                {lastSettlement.type !== 'unsold' && (
-                  <>
-                    {' → '}
-                    <span
-                      className="inline-flex items-center gap-1.5 font-bold px-2 py-0.5 rounded-md mx-1"
-                      style={{
-                        backgroundColor: `${lastSettlement.teamColor}26`,
-                        border: `1px solid ${lastSettlement.teamColor}`,
-                        color: '#F8FAFC',
-                      }}
-                    >
-                      {lastSettlement.teamName}
-                    </span>
-                    <span className="font-mono font-bold text-[#22C55E]">
-                      ₹{Number(lastSettlement.price).toFixed(2)} Cr
-                    </span>
-                  </>
+        <AnimatePresence mode="wait">
+          {lastSettlement && phase === 'live' && (
+            <motion.div
+              key={`${lastSettlement.playerId}_${lastSettlement.settledAt || ''}`}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: -10, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
+              transition={{ duration: 0.25 }}
+              className="rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-all shadow-lg"
+              style={{
+                backgroundColor: lastSettlement.type === 'unsold' ? 'rgba(245, 158, 11, 0.12)' : 'rgba(34, 197, 94, 0.12)',
+                borderColor: lastSettlement.type === 'unsold' ? 'rgba(245, 158, 11, 0.55)' : 'rgba(34, 197, 94, 0.55)',
+              }}
+            >
+              <div className="flex items-center gap-2.5 text-xs sm:text-sm">
+                {lastSettlement.type === 'unsold' ? (
+                  <XCircle className="w-5 h-5 text-[#F59E0B] shrink-0" />
+                ) : (
+                  <Sparkles className="w-5 h-5 text-[#22C55E] shrink-0" />
                 )}
-              </span>
-            </div>
-            <span className="text-[11px] font-mono text-[#94A3B8]">Auto-settled on timer expiry</span>
-          </div>
-        )}
+                <span>
+                  <strong className={lastSettlement.type === 'unsold' ? 'text-[#F59E0B]' : 'text-[#22C55E]'}>
+                    {lastSettlement.type === 'unsold' ? 'PREVIOUS LOT UNSOLD:' : 'PREVIOUS LOT SOLD:'}
+                  </strong>{' '}
+                  <strong className="text-[#F8FAFC]">{lastSettlement.playerName}</strong>
+                  {lastSettlement.type !== 'unsold' && (
+                    <>
+                      {' → '}
+                      <span
+                        className="inline-flex items-center gap-1.5 font-bold px-2 py-0.5 rounded-md mx-1"
+                        style={{
+                          backgroundColor: `${lastSettlement.teamColor}26`,
+                          border: `1px solid ${lastSettlement.teamColor}`,
+                          color: '#F8FAFC',
+                        }}
+                      >
+                        {lastSettlement.teamName}
+                      </span>
+                      <span className="font-mono font-bold text-[#22C55E]">
+                        ₹{Number(lastSettlement.price).toFixed(2)} Cr
+                      </span>
+                    </>
+                  )}
+                </span>
+              </div>
+              <span className="text-[11px] font-mono text-[#94A3B8]">Auto-settled on timer expiry</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* COMPLETED AUCTION RESULTS DASHBOARD */}
         {phase === 'completed' || room.status === 'completed' ? (
@@ -482,7 +491,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                               {owner ? owner.display_name : 'Unassigned'}{' '}
                               {owner && (
                                 <span className={isOnline ? 'text-[#22C55E]' : 'text-[#F59E0B]'}>
-                                  • {isOnline ? 'Online' : 'Offline'}
+                                  • {isOnline ? 'Online' : 'Away'}
                                 </span>
                               )}
                             </div>
@@ -567,11 +576,24 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                   )}
                 </div>
               ) : currentPlayer ? (
-                <>
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={currentPlayer.id}
+                    initial={prefersReducedMotion ? false : { opacity: 0, y: 12, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
+                    transition={{ duration: 0.22 }}
+                    className="space-y-5"
+                  >
                   {/* Player Header + Countdown Timer */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[#172542] to-[#0B1220] border border-[#2563EB]/40 flex items-center justify-center font-heading font-black text-2xl text-[#06B6D4] shrink-0 overflow-hidden shadow-inner">
+                      <motion.div
+                        initial={prefersReducedMotion ? false : { scale: 0.88, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        transition={{ duration: 0.25 }}
+                        className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[#172542] to-[#0B1220] border border-[#2563EB]/40 flex items-center justify-center font-heading font-black text-2xl text-[#06B6D4] shrink-0 overflow-hidden shadow-inner"
+                      >
                         {currentPlayer.metadata?.image ? (
                           <img
                             src={currentPlayer.metadata.image}
@@ -581,7 +603,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                         ) : (
                           currentPlayer.name.slice(0, 2).toUpperCase()
                         )}
-                      </div>
+                      </motion.div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="px-2.5 py-0.5 rounded-md bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 text-[10px] font-mono font-semibold text-[#C4B5FD] uppercase">
@@ -613,7 +635,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                     >
                       <div className="flex items-center justify-center gap-1 text-[10px] font-mono uppercase opacity-90">
                         <Clock className="w-3 h-3" />
-                        <span>{phase === 'paused' ? 'PAUSED' : 'CLOCK'}</span>
+                        <span>{phase === 'paused' ? 'PAUSED' : secondsLeft === 0 ? 'SETTLING' : 'CLOCK'}</span>
                       </div>
                       <div className="font-mono font-black text-2xl sm:text-3xl leading-tight">
                         {secondsLeft}s
@@ -626,12 +648,21 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                     <div className="text-[11px] font-heading font-bold uppercase tracking-widest text-[#94A3B8]">
                       {bidCount === 0 ? 'Opening Base Price' : 'Current Highest Bid'}
                     </div>
-                    <div className="font-mono font-black text-4xl sm:text-5xl text-[#F8FAFC] tracking-tight">
+                    <motion.div
+                      key={`${currentPlayer.id}_${currentBid}`}
+                      initial={prefersReducedMotion ? false : { scale: 0.92, opacity: 0.7 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      transition={{ type: 'spring', stiffness: 360, damping: 22 }}
+                      className="font-mono font-black text-4xl sm:text-5xl text-[#F8FAFC] tracking-tight"
+                    >
                       ₹{currentBid.toFixed(2)} Cr
-                    </div>
+                    </motion.div>
 
                     {highestBidderTeam ? (
-                      <div
+                      <motion.div
+                        key={highestBidderTeam.id}
+                        initial={prefersReducedMotion ? false : { scale: 0.9, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
                         className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-xs font-heading font-bold shadow-sm"
                         style={{
                           backgroundColor: `${highestBidderTeam.color}28`,
@@ -645,7 +676,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                         />
                         <span>{highestBidderTeam.name}</span>
                         <span className="text-[10px] font-mono uppercase text-[#22C55E]">Leading</span>
-                      </div>
+                      </motion.div>
                     ) : (
                       <div className="text-xs text-[#94A3B8] italic">
                         No bids yet — auto-marks UNSOLD if timer reaches 0s
@@ -660,8 +691,10 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
                   {/* THREE CLEAR PARTICIPANT ACTIONS: BID / WITHDRAW / NOT INTERESTED */}
                   <div className="space-y-3">
-                    <button
+                    <motion.button
                       type="button"
+                      whileHover={canBid && !prefersReducedMotion ? { scale: 1.01, y: -1 } : undefined}
+                      whileTap={canBid && !prefersReducedMotion ? { scale: 0.98 } : undefined}
                       disabled={!canBid}
                       onClick={() => runAction('bid', auctionState?.version)}
                       className="w-full py-4 px-5 rounded-2xl font-heading font-extrabold text-base sm:text-lg uppercase tracking-wider flex items-center justify-center gap-2.5 transition-all cursor-pointer bg-gradient-to-r from-[#2563EB] to-[#06B6D4] hover:from-[#1D4ED8] hover:to-[#0891B2] text-white shadow-lg shadow-[#2563EB]/25 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
@@ -672,7 +705,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                           ? `BID BASE PRICE ₹${nextBid.toFixed(2)} Cr`
                           : `BID ₹${nextBid.toFixed(2)} Cr`}
                       </span>
-                    </button>
+                    </motion.button>
 
                     {bidDisabledReason && (
                       <div className="text-center text-xs text-[#F59E0B] font-medium">
@@ -681,28 +714,33 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                     )}
 
                     <div className="grid grid-cols-2 gap-3">
-                      <button
+                      <motion.button
                         type="button"
+                        whileHover={canWithdrawOrPass && !prefersReducedMotion ? { scale: 1.01 } : undefined}
+                        whileTap={canWithdrawOrPass && !prefersReducedMotion ? { scale: 0.98 } : undefined}
                         disabled={!canWithdrawOrPass}
                         onClick={() => runAction('withdraw')}
                         className="py-3 px-4 rounded-xl border border-[#EF4444]/60 bg-[#EF4444]/15 hover:bg-[#EF4444]/25 text-[#FCA5A5] hover:text-white font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Hand className="w-4 h-4 text-[#EF4444]" />
                         <span>Withdraw</span>
-                      </button>
+                      </motion.button>
 
-                      <button
+                      <motion.button
                         type="button"
+                        whileHover={canWithdrawOrPass && !prefersReducedMotion ? { scale: 1.01 } : undefined}
+                        whileTap={canWithdrawOrPass && !prefersReducedMotion ? { scale: 0.98 } : undefined}
                         disabled={!canWithdrawOrPass}
                         onClick={() => runAction('not_interested')}
                         className="py-3 px-4 rounded-xl border border-[#334155] bg-[#1E293B] hover:bg-[#334155] text-[#CBD5E1] hover:text-white font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Ban className="w-4 h-4 text-[#94A3B8]" />
                         <span>Not Interested</span>
-                      </button>
+                      </motion.button>
                     </div>
                   </div>
-                </>
+                  </motion.div>
+                </AnimatePresence>
               ) : null}
             </div>
 

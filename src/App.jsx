@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { AuctionProvider, useAuction } from './context/AuctionContext';
 import { PartyGameProvider, usePartyGame } from './context/PartyGameContext';
 import { BattleArenaProvider, useBattleArena } from './context/BattleArenaContext';
@@ -108,8 +108,18 @@ const MainContent = ({
     }
   };
 
+  const prefersReducedMotion = useReducedMotion();
+
   return (
     <main className="flex-1 pb-12">
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={platformMode}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? undefined : { opacity: 0, y: -6 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+        >
       {platformMode === 'home' ? (
         <div key="website_home" className="transition-opacity duration-300">
           <Home
@@ -283,6 +293,8 @@ const MainContent = ({
           {activePage === 'results' && <ResultsScreen />}
         </div>
       )}
+        </motion.div>
+      </AnimatePresence>
     </main>
   );
 };
