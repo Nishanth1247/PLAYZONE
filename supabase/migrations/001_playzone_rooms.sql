@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS public.room_members (
   team_id uuid REFERENCES public.room_teams(id) ON DELETE SET NULL,
   team_name text NOT NULL,
   role text NOT NULL DEFAULT 'player' CHECK (role IN ('host', 'player')),
+  admission_status text NOT NULL DEFAULT 'approved' CHECK (admission_status IN ('pending', 'approved', 'rejected')),
   is_ready boolean NOT NULL DEFAULT false,
   connection_status text NOT NULL DEFAULT 'online' CHECK (connection_status IN ('online', 'offline')),
   last_seen_at timestamptz NOT NULL DEFAULT now(),
@@ -147,11 +148,16 @@ CREATE TABLE IF NOT EXISTS public.room_members (
   CONSTRAINT uq_room_members_display_name UNIQUE (room_id, display_name)
 );
 
+ALTER TABLE public.room_members
+  ADD COLUMN IF NOT EXISTS admission_status text NOT NULL DEFAULT 'approved'
+  CHECK (admission_status IN ('pending', 'approved', 'rejected'));
+
 CREATE INDEX IF NOT EXISTS idx_room_members_room_id ON public.room_members (room_id);
 
+DROP INDEX IF EXISTS public.uq_room_members_room_team;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_room_members_room_team
   ON public.room_members (room_id, team_id)
-  WHERE team_id IS NOT NULL;
+  WHERE team_id IS NOT NULL AND admission_status = 'approved';
 
 CREATE TABLE IF NOT EXISTS public.room_game_config (
   room_id uuid PRIMARY KEY REFERENCES public.rooms(id) ON DELETE CASCADE,
@@ -187,6 +193,23 @@ CREATE TABLE IF NOT EXISTS public.room_players (
 
 CREATE INDEX IF NOT EXISTS idx_room_players_room_id ON public.room_players (room_id, player_order);
 
+CREATE TABLE IF NOT EXISTS public.room_auction_state (
+  room_id uuid PRIMARY KEY REFERENCES public.rooms(id) ON DELETE CASCADE,
+  phase text NOT NULL DEFAULT 'live' CHECK (phase IN ('live', 'paused', 'lot_settled', 'completed')),
+  current_player_id uuid REFERENCES public.room_players(id) ON DELETE SET NULL,
+  current_lot_index integer NOT NULL DEFAULT 1,
+  current_bid numeric(10,2) NOT NULL DEFAULT 0,
+  highest_bidder_team_id uuid REFERENCES public.room_teams(id) ON DELETE SET NULL,
+  highest_bidder_member_id uuid REFERENCES public.room_members(id) ON DELETE SET NULL,
+  bid_count integer NOT NULL DEFAULT 0,
+  timer_seconds integer NOT NULL DEFAULT 20,
+  timer_expires_at timestamptz,
+  lot_participant_statuses jsonb NOT NULL DEFAULT '{}'::jsonb,
+  last_settlement jsonb,
+  version bigint NOT NULL DEFAULT 1,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS public.room_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES public.rooms(id) ON DELETE CASCADE,
@@ -210,6 +233,7 @@ ALTER TABLE public.room_create_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_join_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.room_auction_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_game_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_players ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.room_events ENABLE ROW LEVEL SECURITY;
@@ -229,6 +253,7 @@ REVOKE ALL ON public.room_create_attempts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_join_attempts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_teams FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_members FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.room_auction_state FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_game_config FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_players FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_events FROM PUBLIC, anon, authenticated;
@@ -303,11 +328,28 @@ AS $$
     WHERE p_topic = ('playzone_room_' || r.id || '_' || r.realtime_secret)
       AND r.status <> 'closed'
       AND r.expires_at > now()
+      AND m.admission_status = 'approved'
       AND r.id::text = (auth.jwt() ->> 'room_id')
       AND m.id::text = (auth.jwt() ->> 'member_id')
       AND m.id::text = (auth.jwt() ->> 'sub')
       AND (auth.jwt() ->> 'sub') = (auth.jwt() ->> 'member_id')
   );
+$$;
+
+CREATE OR REPLACE FUNCTION public._auction_increment(p_bid numeric)
+RETURNS numeric
+LANGUAGE sql
+IMMUTABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT CASE
+    WHEN p_bid < 5 THEN 0.50
+    WHEN p_bid < 10 THEN 1.00
+    WHEN p_bid < 25 THEN 2.00
+    WHEN p_bid < 50 THEN 5.00
+    ELSE 10.00
+  END;
 $$;
 
 CREATE OR REPLACE FUNCTION public._cleanup_expired_rate_limits()
@@ -476,6 +518,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public._generate_playzone_room_code() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._hash_token(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._auction_increment(numeric) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._safe_jsonb_numeric(jsonb, text, numeric) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._safe_jsonb_int(jsonb, text, integer) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._safe_jsonb_bool(jsonb, text, boolean) FROM PUBLIC, anon, authenticated;
@@ -877,14 +920,19 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'preview', NULL);
   END IF;
 
-  SELECT count(*) INTO v_member_count FROM public.room_members WHERE room_id = v_room.id;
+  SELECT count(*) INTO v_member_count
+  FROM public.room_members
+  WHERE room_id = v_room.id AND admission_status = 'approved';
 
   SELECT COALESCE(jsonb_agg(
     jsonb_build_object(
       'id', t.id,
       'name', t.name,
       'color', t.color,
-      'isClaimed', EXISTS (SELECT 1 FROM public.room_members m WHERE m.room_id = v_room.id AND m.team_id = t.id)
+      'isClaimed', EXISTS (
+        SELECT 1 FROM public.room_members m
+        WHERE m.room_id = v_room.id AND m.team_id = t.id AND m.admission_status = 'approved'
+      )
     )
     ORDER BY t.team_index ASC
   ), '[]'::jsonb)
@@ -990,6 +1038,10 @@ BEGIN
     WHERE room_id = v_room.id AND member_token_hash = v_existing_token_hash;
 
     IF FOUND THEN
+      IF v_existing_member.admission_status = 'rejected' THEN
+        RETURN jsonb_build_object('ok', false, 'code', 'rejected', 'error', 'Your join request was declined by the host');
+      END IF;
+
       UPDATE public.room_members
       SET connection_status = 'online', last_seen_at = now()
       WHERE id = v_existing_member.id;
@@ -1000,6 +1052,8 @@ BEGIN
         'roomCode', v_room.room_code,
         'memberId', v_existing_member.id,
         'memberToken', trim(p_existing_token),
+        'admissionStatus', v_existing_member.admission_status,
+        'realtimeTopic', CASE WHEN v_existing_member.admission_status = 'approved' THEN ('playzone_room_' || v_room.id || '_' || v_room.realtime_secret) ELSE NULL END,
         'reconnected', true
       );
     END IF;
@@ -1126,9 +1180,9 @@ BEGIN
 
   BEGIN
     INSERT INTO public.room_members (
-      room_id, member_token_hash, display_name, team_id, team_name, role, is_ready, connection_status
+      room_id, member_token_hash, display_name, team_id, team_name, role, admission_status, is_ready, connection_status
     ) VALUES (
-      v_room.id, v_member_token_hash, trim(p_display_name), v_team_id, v_team_name, 'player', false, 'online'
+      v_room.id, v_member_token_hash, trim(p_display_name), v_team_id, v_team_name, 'player', 'pending', false, 'online'
     )
     RETURNING id INTO v_member_id;
   EXCEPTION WHEN unique_violation THEN
@@ -1139,7 +1193,7 @@ BEGIN
   VALUES (
     v_room.id,
     v_member_id,
-    'member_joined',
+    'join_requested',
     jsonb_build_object('displayName', trim(p_display_name), 'teamName', v_team_name)
   );
 
@@ -1149,6 +1203,8 @@ BEGIN
     'roomCode', v_room.room_code,
     'memberId', v_member_id,
     'memberToken', v_raw_member_token,
+    'admissionStatus', 'pending',
+    'realtimeTopic', ('playzone_room_' || v_room.id || '_' || v_room.realtime_secret),
     'reconnected', false
   );
 END;
@@ -1175,6 +1231,8 @@ DECLARE
   v_config jsonb;
   v_players jsonb;
   v_events jsonb;
+  v_auction_state jsonb;
+  v_is_host boolean;
 BEGIN
   IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
     RAISE EXCEPTION 'Unauthorized: valid room session token required';
@@ -1200,6 +1258,40 @@ BEGIN
     RAISE EXCEPTION 'Unauthorized: you are not a member of this room';
   END IF;
 
+  IF v_caller.admission_status = 'rejected' THEN
+    RAISE EXCEPTION 'Your join request was declined by the host';
+  END IF;
+
+  -- Pending players receive ONLY minimal waiting-room status (no game data, no player pool, no realtime_topic)
+  IF v_caller.admission_status = 'pending' THEN
+    RETURN jsonb_build_object(
+      'room', jsonb_build_object(
+        'id', v_room.id,
+        'room_code', v_room.room_code,
+        'game_type', v_room.game_type,
+        'status', v_room.status,
+        'is_host', false,
+        'admission_status', 'pending'
+      ),
+      'currentMemberId', v_caller.id,
+      'admissionStatus', 'pending',
+      'teams', '[]'::jsonb,
+      'members', jsonb_build_array(jsonb_build_object(
+        'id', v_caller.id,
+        'display_name', v_caller.display_name,
+        'team_name', v_caller.team_name,
+        'admission_status', 'pending',
+        'is_self', true
+      )),
+      'config', NULL,
+      'players', '[]'::jsonb,
+      'auctionState', NULL,
+      'events', '[]'::jsonb
+    );
+  END IF;
+
+  v_is_host := (v_room.host_token_hash = v_token_hash AND v_caller.role = 'host');
+
   SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.team_index ASC), '[]'::jsonb)
   INTO v_teams
   FROM public.room_teams t
@@ -1213,6 +1305,7 @@ BEGIN
       'team_id', m.team_id,
       'team_name', m.team_name,
       'role', m.role,
+      'admission_status', m.admission_status,
       'is_ready', m.is_ready,
       'connection_status', m.connection_status,
       'last_seen_at', m.last_seen_at,
@@ -1223,7 +1316,8 @@ BEGIN
   ), '[]'::jsonb)
   INTO v_members
   FROM public.room_members m
-  WHERE m.room_id = v_room.id;
+  WHERE m.room_id = v_room.id
+    AND (m.admission_status = 'approved' OR (v_is_host AND m.admission_status = 'pending'));
 
   SELECT to_jsonb(c)
   INTO v_config
@@ -1262,6 +1356,11 @@ BEGIN
     LIMIT 25
   ) e;
 
+  SELECT to_jsonb(a)
+  INTO v_auction_state
+  FROM public.room_auction_state a
+  WHERE a.room_id = v_room.id;
+
   RETURN jsonb_build_object(
     'room', jsonb_build_object(
       'id', v_room.id,
@@ -1275,14 +1374,17 @@ BEGIN
       'expires_at', v_room.expires_at,
       'created_at', v_room.created_at,
       'updated_at', v_room.updated_at,
-      'is_host', (v_room.host_token_hash = v_token_hash AND v_caller.role = 'host'),
+      'is_host', v_is_host,
+      'admission_status', 'approved',
       'realtime_topic', 'playzone_room_' || v_room.id || '_' || v_room.realtime_secret
     ),
     'currentMemberId', v_caller.id,
+    'admissionStatus', 'approved',
     'teams', v_teams,
     'members', v_members,
     'config', v_config,
     'players', v_players,
+    'auctionState', v_auction_state,
     'events', v_events
   );
 END;
@@ -1323,6 +1425,9 @@ BEGIN
 
   SELECT * INTO v_member FROM public.room_members WHERE room_id = p_room_id AND member_token_hash = v_token_hash;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unauthorized: not a member of this room'; END IF;
+  IF v_member.admission_status <> 'approved' THEN
+    RAISE EXCEPTION 'Waiting for host approval before updating profile or ready status';
+  END IF;
 
   IF p_display_name IS NOT NULL THEN
     IF length(trim(p_display_name)) < 1 OR length(trim(p_display_name)) > 32 THEN
@@ -1390,6 +1495,9 @@ BEGIN
 
   SELECT * INTO v_member FROM public.room_members WHERE room_id = p_room_id AND member_token_hash = v_token_hash;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unauthorized: not a member of this room'; END IF;
+  IF v_member.admission_status <> 'approved' THEN
+    RAISE EXCEPTION 'Waiting for host approval before updating profile or ready status';
+  END IF;
 
   IF v_member.role = 'host' THEN
     RAISE EXCEPTION 'Host cannot leave without closing the room';
@@ -1424,6 +1532,8 @@ DECLARE
   v_member_count integer;
   v_target_member public.room_members%ROWTYPE;
   v_team public.room_teams%ROWTYPE;
+  v_config public.room_game_config%ROWTYPE;
+  v_first_player public.room_players%ROWTYPE;
 BEGIN
   IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
     RAISE EXCEPTION 'Unauthorized: valid host token required';
@@ -1451,7 +1561,47 @@ BEGIN
     RAISE EXCEPTION 'Unauthorized: host membership not found';
   END IF;
 
-  IF p_action = 'remove_member' THEN
+  IF p_action = 'approve_member' THEN
+    IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot approve participants after game starts'; END IF;
+    SELECT * INTO v_target_member FROM public.room_members WHERE id = p_target_member_id AND room_id = p_room_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Participant not found'; END IF;
+    IF v_target_member.admission_status = 'rejected' THEN RAISE EXCEPTION 'Participant was already rejected'; END IF;
+
+    IF p_team_id IS NOT NULL THEN
+      SELECT * INTO v_team FROM public.room_teams WHERE id = p_team_id AND room_id = p_room_id;
+      IF NOT FOUND THEN RAISE EXCEPTION 'Team not found'; END IF;
+    ELSIF v_target_member.team_id IS NOT NULL THEN
+      SELECT * INTO v_team FROM public.room_teams WHERE id = v_target_member.team_id AND room_id = p_room_id;
+    END IF;
+
+    BEGIN
+      UPDATE public.room_members
+      SET
+        admission_status = 'approved',
+        team_id = COALESCE(v_team.id, team_id),
+        team_name = COALESCE(v_team.name, team_name)
+      WHERE id = v_target_member.id;
+    EXCEPTION WHEN unique_violation THEN
+      RAISE EXCEPTION 'That team is already claimed by an approved participant. Assign an open team first.';
+    END;
+
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_host_member.id, 'member_approved', jsonb_build_object('displayName', v_target_member.display_name));
+
+  ELSIF p_action = 'reject_member' THEN
+    IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot reject participants after game starts'; END IF;
+    SELECT * INTO v_target_member FROM public.room_members WHERE id = p_target_member_id AND room_id = p_room_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Participant not found'; END IF;
+    IF v_target_member.role = 'host' THEN RAISE EXCEPTION 'Cannot reject host'; END IF;
+
+    UPDATE public.room_members
+    SET admission_status = 'rejected', team_id = NULL, is_ready = false
+    WHERE id = v_target_member.id;
+
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_host_member.id, 'member_rejected', jsonb_build_object('displayName', v_target_member.display_name));
+
+  ELSIF p_action = 'remove_member' THEN
     IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Cannot remove participants after game starts'; END IF;
     SELECT * INTO v_target_member FROM public.room_members WHERE id = p_target_member_id AND room_id = p_room_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Participant not found'; END IF;
@@ -1475,16 +1625,82 @@ BEGIN
 
   ELSIF p_action = 'start_game' THEN
     IF v_room.status <> 'lobby' THEN RAISE EXCEPTION 'Room is not in lobby state'; END IF;
-    SELECT count(*) INTO v_member_count FROM public.room_members WHERE room_id = p_room_id;
+    SELECT count(*) INTO v_member_count
+    FROM public.room_members
+    WHERE room_id = p_room_id AND admission_status = 'approved';
     IF v_member_count < 2 THEN
-      RAISE EXCEPTION 'At least 2 participants are required to start the game';
+      RAISE EXCEPTION 'At least 2 approved participants are required to start the game';
     END IF;
     IF EXISTS (
       SELECT 1 FROM public.room_members
-      WHERE room_id = p_room_id AND is_ready IS NOT TRUE
+      WHERE room_id = p_room_id AND admission_status = 'approved' AND is_ready IS NOT TRUE
     ) THEN
-      RAISE EXCEPTION 'All participants, including the host, must be marked ready before starting the game';
+      RAISE EXCEPTION 'All approved participants, including the host, must be marked ready before starting the game';
     END IF;
+
+    -- Initialize authoritative server-side game state for Auction rooms
+    IF v_room.game_type = 'auction' THEN
+      SELECT * INTO v_config FROM public.room_game_config WHERE room_id = p_room_id;
+
+      -- Shuffle player order ONCE on the server if configured
+      IF COALESCE(v_config.shuffle_players, false) THEN
+        WITH shuffled AS (
+          SELECT id, row_number() OVER (ORDER BY random()) AS new_order
+          FROM public.room_players
+          WHERE room_id = p_room_id
+        )
+        UPDATE public.room_players p
+        SET player_order = s.new_order
+        FROM shuffled s
+        WHERE p.id = s.id;
+      END IF;
+
+      SELECT * INTO v_first_player
+      FROM public.room_players
+      WHERE room_id = p_room_id AND status = 'pending'
+      ORDER BY player_order ASC
+      LIMIT 1;
+
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'No pending players found in room pool';
+      END IF;
+
+      INSERT INTO public.room_auction_state (
+        room_id, phase, current_player_id, current_lot_index, current_bid,
+        highest_bidder_team_id, highest_bidder_member_id, bid_count,
+        timer_seconds, timer_expires_at, lot_participant_statuses, last_settlement, version, updated_at
+      ) VALUES (
+        p_room_id,
+        'live',
+        v_first_player.id,
+        1,
+        v_first_player.base_price,
+        NULL,
+        NULL,
+        0,
+        COALESCE(v_config.timer_duration, 20),
+        now() + make_interval(secs => COALESCE(v_config.timer_duration, 20)),
+        '{}'::jsonb,
+        NULL,
+        1,
+        now()
+      )
+      ON CONFLICT (room_id) DO UPDATE SET
+        phase = EXCLUDED.phase,
+        current_player_id = EXCLUDED.current_player_id,
+        current_lot_index = EXCLUDED.current_lot_index,
+        current_bid = EXCLUDED.current_bid,
+        highest_bidder_team_id = NULL,
+        highest_bidder_member_id = NULL,
+        bid_count = 0,
+        timer_seconds = EXCLUDED.timer_seconds,
+        timer_expires_at = EXCLUDED.timer_expires_at,
+        lot_participant_statuses = '{}'::jsonb,
+        last_settlement = NULL,
+        version = public.room_auction_state.version + 1,
+        updated_at = now();
+    END IF;
+
     UPDATE public.rooms SET status = 'in_progress', updated_at = now() WHERE id = p_room_id;
     INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
     VALUES (p_room_id, v_host_member.id, 'game_started', jsonb_build_object('memberCount', v_member_count));
@@ -1497,6 +1713,335 @@ BEGIN
   ELSE
     RAISE EXCEPTION 'Unknown host action: %', p_action;
   END IF;
+END;
+$$;
+
+-- =====================================================================
+-- 10b. AUTHORITATIVE ONLINE AUCTION ENGINE RPC
+-- Validates all bids, withdrawals, not-interested states, settlements,
+-- and host lifecycle transitions atomically on the server.
+-- =====================================================================
+CREATE OR REPLACE FUNCTION public.auction_room_action(
+  p_room_id uuid,
+  p_member_token text,
+  p_action text,
+  p_expected_version bigint DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_room public.rooms%ROWTYPE;
+  v_token_hash text;
+  v_caller public.room_members%ROWTYPE;
+  v_state public.room_auction_state%ROWTYPE;
+  v_config public.room_game_config%ROWTYPE;
+  v_team public.room_teams%ROWTYPE;
+  v_player public.room_players%ROWTYPE;
+  v_next_player public.room_players%ROWTYPE;
+  v_squad_count integer;
+  v_team_status text;
+  v_next_bid numeric(10,2);
+  v_is_host boolean;
+  v_settlement jsonb;
+  v_winning_team public.room_teams%ROWTYPE;
+  v_settle_price numeric(10,2);
+BEGIN
+  IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
+    RAISE EXCEPTION 'Unauthorized: valid session token required';
+  END IF;
+
+  SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id FOR UPDATE;
+  IF NOT FOUND OR v_room.expires_at <= now() OR v_room.status = 'closed' THEN
+    RAISE EXCEPTION 'Room not found, closed, or expired';
+  END IF;
+  IF v_room.game_type <> 'auction' THEN
+    RAISE EXCEPTION 'This room is not an Auction room';
+  END IF;
+  IF v_room.status <> 'in_progress' THEN
+    RAISE EXCEPTION 'Auction is not currently in progress';
+  END IF;
+
+  v_token_hash := public._hash_token(p_member_token);
+
+  SELECT * INTO v_caller
+  FROM public.room_members
+  WHERE room_id = p_room_id AND member_token_hash = v_token_hash;
+
+  IF NOT FOUND OR v_caller.admission_status <> 'approved' THEN
+    RAISE EXCEPTION 'Unauthorized: approved room membership required';
+  END IF;
+
+  v_is_host := (v_room.host_token_hash = v_token_hash AND v_caller.role = 'host');
+
+  SELECT * INTO v_state FROM public.room_auction_state WHERE room_id = p_room_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Auction state not initialized';
+  END IF;
+
+  SELECT * INTO v_config FROM public.room_game_config WHERE room_id = p_room_id;
+
+  IF p_action = 'bid' THEN
+    IF v_state.phase <> 'live' THEN
+      RAISE EXCEPTION 'Bidding is only allowed while the lot is live';
+    END IF;
+    IF p_expected_version IS NOT NULL AND v_state.version <> p_expected_version THEN
+      RAISE EXCEPTION 'Auction state changed — please review the latest bid and try again';
+    END IF;
+    IF v_caller.team_id IS NULL THEN
+      RAISE EXCEPTION 'You must be assigned to a team to place a bid';
+    END IF;
+
+    SELECT * INTO v_team FROM public.room_teams WHERE id = v_caller.team_id AND room_id = p_room_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Team not found';
+    END IF;
+
+    v_team_status := COALESCE(v_state.lot_participant_statuses ->> v_team.id::text, 'active');
+    IF v_team_status = 'withdrawn' THEN
+      RAISE EXCEPTION 'You have withdrawn from bidding on this player';
+    END IF;
+    IF v_team_status = 'not_interested' THEN
+      RAISE EXCEPTION 'You marked Not Interested for this player';
+    END IF;
+
+    IF COALESCE(v_config.anti_self_bidding, true) AND v_state.highest_bidder_team_id = v_team.id THEN
+      RAISE EXCEPTION 'Your team already holds the highest bid';
+    END IF;
+
+    SELECT count(*) INTO v_squad_count
+    FROM public.room_players
+    WHERE room_id = p_room_id AND sold_to_team_id = v_team.id AND status = 'sold';
+
+    IF v_squad_count >= COALESCE(v_config.max_squad_size, 8) THEN
+      RAISE EXCEPTION 'Your team has reached maximum squad size';
+    END IF;
+
+    SELECT * INTO v_player FROM public.room_players WHERE id = v_state.current_player_id;
+    IF NOT FOUND OR v_player.status <> 'pending' THEN
+      RAISE EXCEPTION 'Current player is not available for bidding';
+    END IF;
+
+    IF v_state.bid_count = 0 THEN
+      v_next_bid := v_player.base_price;
+    ELSE
+      v_next_bid := round((v_state.current_bid + public._auction_increment(v_state.current_bid))::numeric, 2);
+    END IF;
+
+    IF v_team.remaining_purse < v_next_bid THEN
+      RAISE EXCEPTION 'Insufficient purse (₹% Cr remaining, need ₹% Cr)', v_team.remaining_purse, v_next_bid;
+    END IF;
+
+    UPDATE public.room_auction_state
+    SET
+      current_bid = v_next_bid,
+      highest_bidder_team_id = v_team.id,
+      highest_bidder_member_id = v_caller.id,
+      bid_count = v_state.bid_count + 1,
+      lot_participant_statuses = jsonb_set(COALESCE(v_state.lot_participant_statuses, '{}'::jsonb), ARRAY[v_team.id::text], '"active"'::jsonb, true),
+      timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (
+      p_room_id,
+      v_caller.id,
+      'bid_placed',
+      jsonb_build_object('teamId', v_team.id, 'teamName', v_team.name, 'amount', v_next_bid, 'playerName', v_player.name)
+    );
+
+  ELSIF p_action IN ('withdraw', 'not_interested') THEN
+    IF v_state.phase <> 'live' THEN
+      RAISE EXCEPTION 'Status can only be changed while the lot is live';
+    END IF;
+    IF v_caller.team_id IS NULL THEN
+      RAISE EXCEPTION 'Team assignment required';
+    END IF;
+    IF v_state.highest_bidder_team_id = v_caller.team_id THEN
+      RAISE EXCEPTION 'Cannot % while your team holds the highest bid', replace(p_action, '_', ' ');
+    END IF;
+
+    UPDATE public.room_auction_state
+    SET
+      lot_participant_statuses = jsonb_set(
+        COALESCE(v_state.lot_participant_statuses, '{}'::jsonb),
+        ARRAY[v_caller.team_id::text],
+        to_jsonb(CASE WHEN p_action = 'withdraw' THEN 'withdrawn' ELSE 'not_interested' END),
+        true
+      ),
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (
+      p_room_id,
+      v_caller.id,
+      CASE WHEN p_action = 'withdraw' THEN 'team_withdrawn' ELSE 'team_not_interested' END,
+      jsonb_build_object('teamId', v_caller.team_id, 'teamName', v_caller.team_name)
+    );
+
+  ELSIF p_action = 'pause' THEN
+    IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
+    IF v_state.phase <> 'live' THEN RAISE EXCEPTION 'Auction is not live'; END IF;
+    UPDATE public.room_auction_state
+    SET phase = 'paused', version = v_state.version + 1, updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+  ELSIF p_action = 'resume' THEN
+    IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
+    IF v_state.phase <> 'paused' THEN RAISE EXCEPTION 'Auction is not paused'; END IF;
+    UPDATE public.room_auction_state
+    SET
+      phase = 'live',
+      timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+  ELSIF p_action IN ('settle_sold', 'settle_unsold') THEN
+    IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
+    IF v_state.phase NOT IN ('live', 'paused') THEN
+      RAISE EXCEPTION 'Current lot is already settled';
+    END IF;
+
+    SELECT * INTO v_player FROM public.room_players WHERE id = v_state.current_player_id FOR UPDATE;
+    IF NOT FOUND OR v_player.status <> 'pending' THEN
+      RAISE EXCEPTION 'Current player is already settled';
+    END IF;
+
+    IF p_action = 'settle_sold' THEN
+      IF v_state.highest_bidder_team_id IS NULL OR v_state.bid_count = 0 THEN
+        RAISE EXCEPTION 'Cannot mark SOLD without an accepted bid';
+      END IF;
+      v_settle_price := v_state.current_bid;
+      SELECT * INTO v_winning_team FROM public.room_teams WHERE id = v_state.highest_bidder_team_id FOR UPDATE;
+      IF v_winning_team.remaining_purse < v_settle_price THEN
+        RAISE EXCEPTION 'Winning team has insufficient purse';
+      END IF;
+
+      UPDATE public.room_teams SET remaining_purse = round((remaining_purse - v_settle_price)::numeric, 2) WHERE id = v_winning_team.id;
+      UPDATE public.room_players SET status = 'sold', sold_to_team_id = v_winning_team.id, sold_price = v_settle_price WHERE id = v_player.id;
+
+      v_settlement := jsonb_build_object(
+        'type', 'sold',
+        'playerId', v_player.id,
+        'playerName', v_player.name,
+        'teamId', v_winning_team.id,
+        'teamName', v_winning_team.name,
+        'teamColor', v_winning_team.color,
+        'price', v_settle_price
+      );
+
+    ELSE
+      -- settle_unsold: if >= 1 bid accepted, enforce mandatory last-bidder base-price settlement
+      IF v_state.highest_bidder_team_id IS NOT NULL AND v_state.bid_count > 0 THEN
+        v_settle_price := v_player.base_price;
+        SELECT * INTO v_winning_team FROM public.room_teams WHERE id = v_state.highest_bidder_team_id FOR UPDATE;
+        IF v_winning_team.remaining_purse < v_settle_price THEN
+          RAISE EXCEPTION 'Last bidder has insufficient purse for base-price settlement';
+        END IF;
+
+        UPDATE public.room_teams SET remaining_purse = round((remaining_purse - v_settle_price)::numeric, 2) WHERE id = v_winning_team.id;
+        UPDATE public.room_players SET status = 'sold', sold_to_team_id = v_winning_team.id, sold_price = v_settle_price WHERE id = v_player.id;
+
+        v_settlement := jsonb_build_object(
+          'type', 'last_bidder_base_price',
+          'playerId', v_player.id,
+          'playerName', v_player.name,
+          'teamId', v_winning_team.id,
+          'teamName', v_winning_team.name,
+          'teamColor', v_winning_team.color,
+          'price', v_settle_price
+        );
+      ELSE
+        UPDATE public.room_players SET status = 'unsold', sold_to_team_id = NULL, sold_price = NULL WHERE id = v_player.id;
+        v_settlement := jsonb_build_object(
+          'type', 'unsold',
+          'playerId', v_player.id,
+          'playerName', v_player.name,
+          'teamId', NULL,
+          'teamName', NULL,
+          'teamColor', NULL,
+          'price', NULL
+        );
+      END IF;
+    END IF;
+
+    UPDATE public.room_auction_state
+    SET
+      phase = 'lot_settled',
+      last_settlement = v_settlement,
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_caller.id, 'lot_settled', v_settlement);
+
+  ELSIF p_action = 'next_lot' THEN
+    IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
+    IF v_state.phase <> 'lot_settled' THEN
+      RAISE EXCEPTION 'Settle the current player before advancing';
+    END IF;
+
+    SELECT * INTO v_next_player
+    FROM public.room_players
+    WHERE room_id = p_room_id AND status = 'pending'
+    ORDER BY player_order ASC
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+      UPDATE public.room_auction_state
+      SET phase = 'completed', current_player_id = NULL, version = v_state.version + 1, updated_at = now()
+      WHERE room_id = p_room_id
+      RETURNING * INTO v_state;
+
+      UPDATE public.rooms SET status = 'completed', updated_at = now() WHERE id = p_room_id;
+    ELSE
+      UPDATE public.room_auction_state
+      SET
+        phase = 'live',
+        current_player_id = v_next_player.id,
+        current_lot_index = v_state.current_lot_index + 1,
+        current_bid = v_next_player.base_price,
+        highest_bidder_team_id = NULL,
+        highest_bidder_member_id = NULL,
+        bid_count = 0,
+        lot_participant_statuses = '{}'::jsonb,
+        last_settlement = NULL,
+        timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+        version = v_state.version + 1,
+        updated_at = now()
+      WHERE room_id = p_room_id
+      RETURNING * INTO v_state;
+    END IF;
+
+  ELSIF p_action = 'end_auction' THEN
+    IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
+    UPDATE public.room_auction_state
+    SET phase = 'completed', version = v_state.version + 1, updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+    UPDATE public.rooms SET status = 'completed', updated_at = now() WHERE id = p_room_id;
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, v_caller.id, 'auction_completed', '{}'::jsonb);
+
+  ELSE
+    RAISE EXCEPTION 'Unknown auction action: %', p_action;
+  END IF;
+
+  RETURN to_jsonb(v_state);
 END;
 $$;
 
@@ -1518,11 +2063,13 @@ REVOKE ALL ON FUNCTION public.get_room_snapshot(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.leave_playzone_room(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.auction_room_action(uuid, text, text, bigint) FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION public.get_room_snapshot(text, text) TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.update_room_member_state(uuid, text, text, uuid, boolean, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.leave_playzone_room(uuid, text) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.host_manage_room(uuid, text, text, uuid, uuid) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.auction_room_action(uuid, text, text, bigint) TO anon, authenticated;
 
 -- =====================================================================
 -- 12. REVOKE & DROP OBSOLETE OVERLOADS FROM EARLIER DRAFTS

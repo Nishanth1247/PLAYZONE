@@ -107,7 +107,11 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
   const unsoldItemsCount = auction?.items?.filter(i => i.status === 'unsold').length || 0;
 
   // Determine navbar mode: 'website' | 'auction' | 'battle' | 'party'
-  const isArenaMode = platformMode === 'auction' || platformMode === 'battle' || platformMode === 'party';
+  const isArenaMode =
+    platformMode === 'auction' ||
+    platformMode === 'online-auction' ||
+    platformMode === 'battle' ||
+    platformMode === 'party';
 
   // Return to hub without mutating or resetting arena state
   const handleReturnToHub = () => {

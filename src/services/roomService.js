@@ -294,14 +294,16 @@ export async function joinRoom({
     existingToken,
   });
 
-  if (!data?.roomCode || !data?.realtimeJwt) {
+  if (!data?.roomCode) {
     throw new Error('Unable to complete room join. Please retry.');
   }
 
   if (data.memberToken) {
     saveMemberToken(data.roomCode, data.memberToken);
   }
-  saveRealtimeJwt(data.roomCode, data.realtimeJwt);
+  if (data.realtimeJwt) {
+    saveRealtimeJwt(data.roomCode, data.realtimeJwt);
+  }
   saveActiveRoomCode(data.roomCode);
   syncUrlRoomCode(data.roomCode);
 
@@ -309,6 +311,7 @@ export async function joinRoom({
     roomId: data.roomId,
     roomCode: data.roomCode,
     memberId: data.memberId,
+    admissionStatus: data.admissionStatus || 'pending',
     reconnected: Boolean(data.reconnected),
   };
 }
@@ -372,6 +375,29 @@ export async function hostManageRoom(roomId, roomCode, action, { targetMemberId 
     saveActiveRoomCode(null);
     syncUrlRoomCode(null);
   }
+}
+
+/**
+ * Execute an authoritative server-side Auction Arena action
+ * ('bid', 'withdraw', 'not_interested', 'pause', 'resume', 'settle_sold', 'settle_unsold', 'next_lot', 'end_auction').
+ */
+export async function auctionRoomAction(roomId, roomCode, action, expectedVersion = null) {
+  const client = ensureSupabase();
+  const memberToken = getMemberToken(roomCode);
+  if (!memberToken) throw new Error('Missing room session token');
+
+  const { data, error } = await client.rpc('auction_room_action', {
+    p_room_id: roomId,
+    p_member_token: memberToken,
+    p_action: action,
+    p_expected_version: expectedVersion,
+  });
+
+  if (error) {
+    throw formatSupabaseError(error, `Auction action "${action}" failed`);
+  }
+
+  return data;
 }
 
 /**

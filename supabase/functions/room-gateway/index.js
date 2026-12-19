@@ -236,12 +236,43 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: data?.error || 'Unable to join room' }, mapFailureStatus(data?.code));
     }
 
-    const realtimeJwt = await signRealtimeJwt(jwtSecret, {
-      roomId: data.roomId,
-      memberId: data.memberId,
-    });
+    // Notify approved room members (especially the host) of the new join request via server-side broadcast
+    const serverRealtimeTopic = data.realtimeTopic || null;
+    if (serverRealtimeTopic && !data.reconnected) {
+      try {
+        await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messages: [
+              {
+                topic: serverRealtimeTopic,
+                event: 'room_sync',
+                payload: { ts: Date.now() },
+                private: true,
+              },
+            ],
+          }),
+        });
+      } catch {
+        // Non-fatal if broadcast notify fails
+      }
+    }
 
-    return jsonResponse({ data: { ...data, realtimeJwt } });
+    const { realtimeTopic: _omitted, ...safeJoinData } = data;
+    const isApproved = safeJoinData.admissionStatus === 'approved';
+    const realtimeJwt = isApproved
+      ? await signRealtimeJwt(jwtSecret, {
+          roomId: safeJoinData.roomId,
+          memberId: safeJoinData.memberId,
+        })
+      : null;
+
+    return jsonResponse({ data: { ...safeJoinData, realtimeJwt } });
   }
 
   if (action === 'snapshot') {
@@ -260,10 +291,13 @@ Deno.serve(async (req) => {
       return jsonResponse({ error: error?.message || 'Unauthorized' }, 401);
     }
 
-    const realtimeJwt = await signRealtimeJwt(jwtSecret, {
-      roomId: data.room.id,
-      memberId: data.currentMemberId,
-    });
+    const isApproved = data.admissionStatus === 'approved';
+    const realtimeJwt = isApproved
+      ? await signRealtimeJwt(jwtSecret, {
+          roomId: data.room.id,
+          memberId: data.currentMemberId,
+        })
+      : null;
 
     return jsonResponse({ data: { ...data, realtimeJwt } });
   }

@@ -67,7 +67,10 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
         return;
       }
 
-      if (data.room.status === 'in_progress') {
+      if (
+        data.admissionStatus === 'approved' &&
+        (data.room.status === 'in_progress' || data.room.status === 'completed')
+      ) {
         onLaunchGame?.(data);
       }
     } catch (err) {
@@ -79,6 +82,26 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
 
   useEffect(() => {
     loadSnapshot();
+  }, [loadSnapshot]);
+
+  // Poll automatically while waiting for host approval (pending users have no Realtime channel access)
+  useEffect(() => {
+    if (snapshot?.admissionStatus !== 'pending') return undefined;
+    const id = setInterval(() => {
+      loadSnapshot();
+    }, 2500);
+    return () => clearInterval(id);
+  }, [snapshot?.admissionStatus, loadSnapshot]);
+
+  // Auto-resync on network reconnect or tab focus
+  useEffect(() => {
+    const handleFocusOrOnline = () => loadSnapshot();
+    window.addEventListener('online', handleFocusOrOnline);
+    window.addEventListener('focus', handleFocusOrOnline);
+    return () => {
+      window.removeEventListener('online', handleFocusOrOnline);
+      window.removeEventListener('focus', handleFocusOrOnline);
+    };
   }, [loadSnapshot]);
 
   useEffect(() => {
@@ -139,13 +162,64 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     );
   }
 
-  const { room, teams, members, config, players, currentMemberId } = snapshot;
+  const { room, teams, members, config, players, currentMemberId, admissionStatus } = snapshot;
   const isHost = Boolean(room.is_host);
   const currentMember = members.find((m) => m.id === currentMemberId || m.is_self);
+
+  // Pending admission waiting screen (auto-updates via polling until host approves or rejects)
+  if (admissionStatus === 'pending' || currentMember?.admission_status === 'pending') {
+    return (
+      <div className="max-w-lg mx-auto px-4 py-14">
+        <div
+          className="rounded-3xl border p-6 sm:p-8 text-center space-y-5"
+          style={{ backgroundColor: theme.colors.card, borderColor: theme.colors.border }}
+        >
+          <Loader2 className="w-10 h-10 animate-spin mx-auto" style={{ color: theme.colors.accentPrimary }} />
+          <div className="space-y-2">
+            <span
+              className="inline-block px-3 py-1 rounded-full text-[11px] font-heading font-bold uppercase tracking-wider"
+              style={{ backgroundColor: 'rgba(214, 165, 104, 0.16)', color: '#D6A568' }}
+            >
+              Pending Host Approval
+            </span>
+            <h2 className="font-heading font-extrabold text-xl" style={{ color: theme.colors.text }}>
+              Waiting to enter Room <span className="font-mono" style={{ color: theme.colors.accentPrimary }}>{room.room_code}</span>
+            </h2>
+            <p className="text-xs leading-relaxed" style={{ color: theme.colors.textSecondary }}>
+              Your request as <strong>{currentMember?.display_name}</strong> ({currentMember?.team_name}) has been sent to the host. You will enter automatically once approved.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={busyAction}
+            onClick={async () => {
+              setBusyAction(true);
+              try {
+                await leaveRoom(room.id, room.room_code);
+                onExitLobby();
+              } catch (err) {
+                toast.error(err?.message || 'Unable to cancel request.');
+              } finally {
+                setBusyAction(false);
+              }
+            }}
+            className="px-5 py-2.5 rounded-xl border text-xs font-heading font-bold cursor-pointer"
+            style={{ backgroundColor: theme.colors.surface, borderColor: theme.colors.border, color: theme.colors.text }}
+          >
+            Cancel Request
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const approvedMembers = members.filter((m) => (m.admission_status || 'approved') === 'approved');
+  const pendingMembers = members.filter((m) => m.admission_status === 'pending');
   const inviteUrl = buildRoomInviteUrl(room.room_code);
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
-  const claimedTeamIds = new Set(members.map((m) => m.team_id).filter(Boolean));
+  const claimedTeamIds = new Set(approvedMembers.map((m) => m.team_id).filter(Boolean));
   const availableTeams = teams.filter((t) => !claimedTeamIds.has(t.id));
 
   const handleCopyInvite = async () => {
@@ -250,10 +324,47 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
     }
   };
 
+  const handleHostApproveMember = async (member) => {
+    if (!isHost) return;
+    setBusyAction(true);
+    try {
+      await hostManageRoom(room.id, room.room_code, 'approve_member', {
+        targetMemberId: member.id,
+        teamId: member.team_id || null,
+      });
+      toast.success(`Approved ${member.display_name}!`);
+      notifyPeersRef.current();
+      await loadSnapshot();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to approve participant.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleHostRejectMember = async (member) => {
+    if (!isHost) return;
+    setBusyAction(true);
+    try {
+      await hostManageRoom(room.id, room.room_code, 'reject_member', { targetMemberId: member.id });
+      toast.info(`Declined ${member.display_name}.`);
+      notifyPeersRef.current();
+      await loadSnapshot();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to reject participant.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleStartGame = async () => {
     if (!isHost) return;
-    if (members.length < 2) {
-      toast.error('At least 2 participants must join before starting the game.');
+    if (approvedMembers.length < 2) {
+      toast.error('At least 2 approved participants must join before starting the game.');
+      return;
+    }
+    if (approvedMembers.some((m) => !m.is_ready)) {
+      toast.error('All approved participants must be marked Ready before starting.');
       return;
     }
     setBusyAction(true);
@@ -344,7 +455,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
               <>
                 <button
                   type="button"
-                  disabled={busyAction || members.length < 2}
+                  disabled={busyAction || approvedMembers.length < 2 || approvedMembers.some((m) => !m.is_ready)}
                   onClick={handleStartGame}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-heading font-bold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: theme.colors.accentPrimary, color: '#101418' }}
@@ -415,6 +526,61 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
         </div>
       </div>
 
+      {/* Host Pending Join Requests Panel */}
+      {isHost && pendingMembers.length > 0 && (
+        <div
+          className="rounded-3xl border p-5 space-y-3"
+          style={{ backgroundColor: 'rgba(214, 165, 104, 0.08)', borderColor: 'rgba(214, 165, 104, 0.45)' }}
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="font-heading font-bold text-sm uppercase tracking-wider" style={{ color: '#D6A568' }}>
+              Pending Join Requests ({pendingMembers.length})
+            </h2>
+            <span className="text-[11px]" style={{ color: theme.colors.textSecondary }}>
+              Approve or reject players before they can enter
+            </span>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            {pendingMembers.map((reqMember) => (
+              <div
+                key={reqMember.id}
+                className="p-3.5 rounded-2xl border flex items-center justify-between gap-3"
+                style={{ backgroundColor: theme.colors.card, borderColor: theme.colors.border }}
+              >
+                <div className="min-w-0">
+                  <div className="font-heading font-bold text-sm truncate" style={{ color: theme.colors.text }}>
+                    {reqMember.display_name}
+                  </div>
+                  <div className="text-xs truncate" style={{ color: theme.colors.textSecondary }}>
+                    Requested Team: <strong>{reqMember.team_name}</strong>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => handleHostApproveMember(reqMember)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-heading font-bold cursor-pointer"
+                    style={{ backgroundColor: '#58B68C', color: '#101418' }}
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction}
+                    onClick={() => handleHostRejectMember(reqMember)}
+                    className="px-3 py-1.5 rounded-xl border border-red-500/40 bg-red-500/10 text-red-300 text-xs font-heading font-bold cursor-pointer"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main Grid */}
       <div className="grid lg:grid-cols-3 gap-6">
         <div
@@ -425,7 +591,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
             <div className="flex items-center gap-2">
               <Users className="w-4 h-4" style={{ color: theme.colors.accentPrimary }} />
               <h2 className="font-heading font-bold text-base" style={{ color: theme.colors.text }}>
-                Connected Participants ({members.length}/{room.max_teams})
+                Approved Participants ({approvedMembers.length}/{room.max_teams})
               </h2>
             </div>
 
@@ -448,7 +614,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
           </div>
 
           <div className="space-y-2.5">
-            {members.map((member) => {
+            {approvedMembers.map((member) => {
               const memberTeam = teams.find((t) => t.id === member.team_id);
               const isSelf = Boolean(member.is_self) || member.id === currentMemberId;
               const isOnline = isSelf || onlineMemberIds.has(member.id) || member.connection_status === 'online';

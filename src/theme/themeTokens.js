@@ -23,6 +23,7 @@ export const getThemeForSection = (platformMode, activePage, broadcastArena) => 
 
   switch (platformMode) {
     case 'auction':
+    case 'online-auction':
       return 'auction';
     case 'battle':
       return 'battle';

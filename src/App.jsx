@@ -25,6 +25,7 @@ import { CreateAuctionRoomWizard } from './components/rooms/CreateAuctionRoomWiz
 import { CreateBattleRoomWizard } from './components/rooms/CreateBattleRoomWizard';
 import { JoinRoomPage } from './components/rooms/JoinRoomPage';
 import { RoomLobby } from './components/rooms/RoomLobby';
+import { OnlineAuctionArena } from './components/rooms/OnlineAuctionArena';
 import {
   extractRoomCodeFromUrl,
   fetchRoomSnapshot,
@@ -81,32 +82,8 @@ const MainContent = ({
     }));
 
     if (room.game_type === 'auction') {
-      const orderedItems = config?.shuffle_players
-        ? [...mappedItems].sort(() => Math.random() - 0.5)
-        : mappedItems;
-
-      createNewAuction({
-        id: room.id,
-        name: `Room ${room.room_code}`,
-        category: 'Multiplayer Room Auction',
-        scoreLabel: 'Rating',
-        scoreMetric: 'points',
-        mode: 'standard',
-        description: `Live multiplayer room ${room.room_code} hosted by ${room.host_display_name}`,
-        currency: { symbol: '₹', unit: 'Cr' },
-        rules: {
-          countdownDuration: Number(config?.timer_duration) || 20,
-          maxSquadSize: Number(config?.max_squad_size) || 8,
-          minSquadSize: Number(config?.min_squad_size) || 1,
-          antiSelfBidding: config?.anti_self_bidding ?? true,
-          customIncrements: '0.50, 1.00, 2.00, 5.00, 10.00',
-          minIncrement: 0.5,
-        },
-        teams: mappedTeams,
-        items: orderedItems,
-      });
-      setActivePage('live');
-      setPlatformMode('auction');
+      setActiveRoomCode(room.room_code);
+      setPlatformMode('online-auction');
     } else if (room.game_type === 'battle') {
       const perTeam = Number(config?.players_per_team) || 3;
       initializeBattleTournament({
@@ -193,6 +170,18 @@ const MainContent = ({
             roomCode={activeRoomCode}
             onLaunchGame={handleLaunchRoomGame}
             onExitLobby={() => {
+              setActiveRoomCode('');
+              saveActiveRoomCode(null);
+              syncUrlRoomCode(null);
+              setPlatformMode('home');
+            }}
+          />
+        </div>
+      ) : platformMode === 'online-auction' && activeRoomCode ? (
+        <div key={`online_auction_${activeRoomCode}`} className="transition-opacity duration-300">
+          <OnlineAuctionArena
+            roomCode={activeRoomCode}
+            onExitRoom={() => {
               setActiveRoomCode('');
               saveActiveRoomCode(null);
               syncUrlRoomCode(null);
@@ -330,7 +319,16 @@ export function AppContent() {
       .then((snapshot) => {
         if (snapshot && snapshot.room?.status !== 'closed') {
           setActiveRoomCode(urlCode);
-          setPlatformMode('room-lobby');
+          if (
+            snapshot.room?.game_type === 'auction' &&
+            (snapshot.room?.status === 'in_progress' || snapshot.room?.status === 'completed') &&
+            (snapshot.admissionStatus === 'approved' ||
+              snapshot.members?.find((m) => m.is_self)?.admission_status === 'approved')
+          ) {
+            setPlatformMode('online-auction');
+          } else {
+            setPlatformMode('room-lobby');
+          }
         } else {
           setPendingJoinCode(urlCode);
           setPlatformMode('join-room');

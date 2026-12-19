@@ -129,7 +129,11 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
         pin: preview.hasPin ? pin.trim() : null,
       });
 
-      toast.success(`Joined ${preview.roomCode} successfully!`);
+      if (res.admissionStatus === 'pending') {
+        toast.info(`Join request sent for ${preview.roomCode}. Waiting for host approval.`);
+      } else {
+        toast.success(`Joined ${preview.roomCode} successfully!`);
+      }
       onJoinedRoom(res.roomCode);
     } catch (err) {
       toast.error(err?.message || 'Could not join room.');
