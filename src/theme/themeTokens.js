@@ -1,11 +1,13 @@
 import { websiteTheme } from './websiteTheme';
 import { auctionTheme } from './auctionTheme';
+import { onlineAuctionTheme } from './onlineAuctionTheme';
 import { battleTheme } from './battleTheme';
 import { partyTheme } from './partyTheme';
 
 export const THEMES = {
   website: websiteTheme,
   auction: auctionTheme,
+  onlineAuction: onlineAuctionTheme,
   battle: battleTheme,
   party: partyTheme,
 };
@@ -23,8 +25,9 @@ export const getThemeForSection = (platformMode, activePage, broadcastArena) => 
 
   switch (platformMode) {
     case 'auction':
-    case 'online-auction':
       return 'auction';
+    case 'online-auction':
+      return 'onlineAuction';
     case 'battle':
       return 'battle';
     case 'party':

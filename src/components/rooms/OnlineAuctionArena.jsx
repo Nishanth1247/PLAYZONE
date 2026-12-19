@@ -17,6 +17,8 @@ import {
   Loader2,
   LogOut,
   AlertTriangle,
+  Sparkles,
+  TrendingUp,
 } from 'lucide-react';
 import {
   auctionRoomAction,
@@ -28,6 +30,18 @@ import {
 } from '../../services/roomService';
 import { getProgressiveIncrement, getProgressiveTierLabel } from '../../services/auctionEngine';
 
+const ACTION_FEEDBACK = {
+  bid: 'Bid placed!',
+  withdraw: 'Withdrew from this lot',
+  not_interested: 'Marked Not Interested',
+  pause: 'Auction paused',
+  resume: 'Auction resumed',
+  settle_sold: 'Player marked SOLD',
+  settle_unsold: 'Lot settled',
+  next_lot: 'Moved to next player',
+  end_auction: 'Auction completed',
+};
+
 export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -35,6 +49,9 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   const [onlineMemberIds, setOnlineMemberIds] = useState(new Set());
   const [secondsLeft, setSecondsLeft] = useState(0);
   const notifyPeersRef = useRef(() => {});
+  const clockOffsetMsRef = useRef(0);
+  const autoSettleVersionRef = useRef(null);
+  const lastAnnouncedLotRef = useRef(null);
 
   const refreshState = useCallback(async () => {
     try {
@@ -46,6 +63,9 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
         syncUrlRoomCode(null);
         onExitRoom?.();
         return;
+      }
+      if (data.serverTime) {
+        clockOffsetMsRef.current = new Date(data.serverTime).getTime() - Date.now();
       }
       setSnapshot(data);
     } catch (err) {
@@ -96,30 +116,69 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     };
   }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, snapshot?.realtimeJwt, roomCode, refreshState]);
 
-  // Live synced countdown display derived from server timer_expires_at
+  // Toast announcement when an auto-settlement occurs
+  useEffect(() => {
+    const settlement = snapshot?.auctionState?.last_settlement;
+    if (!settlement?.playerId || !settlement?.autoSettled) return;
+    const key = `${settlement.playerId}_${settlement.settledAt || ''}`;
+    if (lastAnnouncedLotRef.current === key) return;
+    lastAnnouncedLotRef.current = key;
+
+    if (settlement.type === 'unsold') {
+      toast.info(`UNSOLD: ${settlement.playerName} received no bids.`);
+    } else {
+      toast.success(`SOLD: ${settlement.playerName} → ${settlement.teamName} (₹${Number(settlement.price).toFixed(2)} Cr)`);
+    }
+  }, [snapshot?.auctionState?.last_settlement]);
+
+  // Live synced countdown display derived from server timer_expires_at + server clock offset
+  // Triggers server-authoritative auto_settle when deadline expires (works even if host disconnects)
   useEffect(() => {
     const state = snapshot?.auctionState;
-    if (!state) return undefined;
+    const roomId = snapshot?.room?.id;
+    if (!state || !roomId) return undefined;
 
     const updateClock = () => {
+      if (state.phase === 'paused') {
+        setSecondsLeft(state.paused_remaining_seconds ?? state.timer_seconds ?? 0);
+        return;
+      }
       if (state.phase !== 'live' || !state.timer_expires_at) {
         setSecondsLeft(state.timer_seconds ?? 0);
         return;
       }
-      const diffMs = new Date(state.timer_expires_at).getTime() - Date.now();
-      setSecondsLeft(Math.max(0, Math.ceil(diffMs / 1000)));
+
+      const serverNow = Date.now() + clockOffsetMsRef.current;
+      const diffMs = new Date(state.timer_expires_at).getTime() - serverNow;
+      const remaining = Math.max(0, Math.ceil(diffMs / 1000));
+      setSecondsLeft(remaining);
+
+      if (diffMs <= 0 && autoSettleVersionRef.current !== state.version) {
+        autoSettleVersionRef.current = state.version;
+        auctionRoomAction(roomId, roomCode, 'auto_settle', state.version)
+          .then(() => {
+            notifyPeersRef.current();
+            return refreshState();
+          })
+          .catch(() => {
+            refreshState();
+          });
+      }
     };
 
     updateClock();
-    const id = setInterval(updateClock, 500);
+    const id = setInterval(updateClock, 350);
     return () => clearInterval(id);
-  }, [snapshot?.auctionState]);
+  }, [snapshot?.auctionState, snapshot?.room?.id, roomCode, refreshState]);
 
   const runAction = async (action, expectedVersion = null) => {
     if (!snapshot?.room?.id || busy) return;
     setBusy(true);
     try {
       await auctionRoomAction(snapshot.room.id, roomCode, action, expectedVersion);
+      if (ACTION_FEEDBACK[action]) {
+        toast.success(ACTION_FEEDBACK[action]);
+      }
       notifyPeersRef.current();
       await refreshState();
     } catch (err) {
@@ -153,9 +212,9 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   if (loading || !snapshot) {
     return (
-      <div className="max-w-4xl mx-auto px-4 py-16 text-center space-y-3 text-[#EDF2F3]">
-        <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#C5A46D]" />
-        <p className="text-sm text-[#B6C5B5]">Syncing authoritative auction state for Room {roomCode}...</p>
+      <div className="min-h-screen bg-[#0B1220] flex flex-col items-center justify-center px-4 py-16 text-center space-y-4 text-[#F8FAFC]">
+        <Loader2 className="w-10 h-10 animate-spin text-[#06B6D4]" />
+        <p className="text-sm text-[#94A3B8]">Syncing authoritative auction state for Room {roomCode}...</p>
       </div>
     );
   }
@@ -184,6 +243,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   const canBid =
     phase === 'live' &&
+    secondsLeft > 0 &&
     Boolean(myTeam) &&
     myLotStatus === 'active' &&
     !(antiSelfBidding && isHoldingHighestBid) &&
@@ -193,6 +253,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   const canWithdrawOrPass =
     phase === 'live' &&
+    secondsLeft > 0 &&
     Boolean(myTeam) &&
     myLotStatus === 'active' &&
     !isHoldingHighestBid &&
@@ -201,481 +262,620 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   let bidDisabledReason = '';
   if (phase === 'paused') bidDisabledReason = 'Auction paused by host';
   else if (phase === 'lot_settled') bidDisabledReason = 'Waiting for host to advance';
+  else if (phase === 'live' && secondsLeft <= 0) bidDisabledReason = 'Timer expired — settling lot...';
   else if (myLotStatus === 'withdrawn') bidDisabledReason = 'You withdrew from this player';
   else if (myLotStatus === 'not_interested') bidDisabledReason = 'Marked Not Interested';
-  else if (antiSelfBidding && isHoldingHighestBid) bidDisabledReason = 'You hold the highest bid';
+  else if (antiSelfBidding && isHoldingHighestBid) bidDisabledReason = 'You currently hold the highest bid';
   else if (isSquadFull) bidDisabledReason = `Squad full (${maxSquadSize}/${maxSquadSize})`;
   else if (!canAffordNext) bidDisabledReason = `Insufficient purse (need ₹${nextBid.toFixed(2)} Cr)`;
 
   const pendingPool = players.filter((p) => p.status === 'pending');
+  const upcomingPlayers = pendingPool.filter((p) => p.id !== currentPlayer?.id).slice(0, 4);
   const soldPlayers = players.filter((p) => p.status === 'sold');
   const unsoldPlayers = players.filter((p) => p.status === 'unsold');
+  const totalLots = players.length || 1;
+  const settledCount = soldPlayers.length + unsoldPlayers.length;
+  const progressPct = Math.round((settledCount / totalLots) * 100);
+  const lastSettlement = auctionState?.last_settlement;
+
+  const timerUrgent = phase === 'live' && secondsLeft <= 5;
+  const timerWarning = phase === 'live' && secondsLeft > 5 && secondsLeft <= 10;
 
   return (
-    <div className="max-w-[1550px] mx-auto px-4 sm:px-6 py-5 space-y-5 text-[#F5F0E5]">
-      {/* Top Status Bar */}
-      <div className="rounded-2xl border border-[#35574B] bg-[#193B33] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#102C27] border border-[#35574B] text-xs font-mono font-bold text-[#C5A46D]">
-            <Gavel className="w-3.5 h-3.5" />
-            ROOM {room.room_code}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-xs text-[#B6C5B5]">
-            <Wifi className="w-3.5 h-3.5 text-[#58B68C]" />
-            <span>Live Sync Active</span>
-          </span>
-          {myTeam && (
-            <span
-              className="inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-heading font-bold"
-              style={{
-                backgroundColor: `${myTeam.color}22`,
-                borderColor: myTeam.color,
-                color: '#F5F0E5',
-              }}
-            >
-              <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: myTeam.color }} />
-              <span>{myTeam.name}</span>
-              <span className="font-mono text-[11px] opacity-90">₹{Number(myTeam.remaining_purse).toFixed(2)} Cr</span>
-            </span>
-          )}
-        </div>
+    <div className="min-h-screen bg-[#0B1220] text-[#F8FAFC]">
+      <div className="max-w-[1580px] mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {/* TOP HEADER & PROGRESS */}
+        <div className="rounded-2xl border border-[#1E3258] bg-[#111C33] px-4 py-3.5 shadow-lg space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-[#2563EB] to-[#06B6D4] text-xs font-mono font-bold text-white shadow-sm">
+                <Gavel className="w-3.5 h-3.5" />
+                ROOM {room.room_code}
+              </span>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-mono text-[#B6C5B5]">
-            Lot #{auctionState?.current_lot_index || 1} • {pendingPool.length} Remaining
-          </span>
-          <button
-            type="button"
-            onClick={onExitRoom}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#35574B] bg-[#102C27] text-xs font-heading font-semibold text-[#B6C5B5] hover:text-white cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Exit View</span>
-          </button>
-        </div>
-      </div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-medium text-[#22C55E]">
+                <Wifi className="w-3.5 h-3.5" />
+                <span>Live Sync</span>
+              </span>
 
-      {/* COMPLETED AUCTION SUMMARY */}
-      {phase === 'completed' || room.status === 'completed' ? (
-        <div className="space-y-6">
-          <div className="rounded-3xl border border-[#C5A46D]/40 bg-[#193B33] p-6 sm:p-8 text-center space-y-2">
-            <Trophy className="w-10 h-10 text-[#C5A46D] mx-auto" />
-            <h1 className="font-heading font-extrabold text-2xl sm:text-3xl text-[#F5F0E5]">
-              Auction Complete
-            </h1>
-            <p className="text-xs sm:text-sm text-[#B6C5B5]">
-              {soldPlayers.length} Sold • {unsoldPlayers.length} Unsold • Player ratings are now revealed.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {teams.map((team) => {
-              const squad = soldPlayers.filter((p) => p.sold_to_team_id === team.id);
-              const spent = Number(team.starting_purse) - Number(team.remaining_purse);
-              return (
-                <div
-                  key={team.id}
-                  className="rounded-2xl border bg-[#193B33] p-4 space-y-3"
-                  style={{ borderColor: team.color }}
+              {myTeam && (
+                <span
+                  className="inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-heading font-bold"
+                  style={{
+                    backgroundColor: `${myTeam.color}22`,
+                    borderColor: myTeam.color,
+                    color: '#F8FAFC',
+                  }}
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: team.color }} />
-                      <h3 className="font-heading font-bold text-base text-[#F5F0E5]">{team.name}</h3>
-                    </div>
-                    <span className="font-mono text-xs text-[#C5A46D]">
-                      {squad.length}/{maxSquadSize}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-xs font-mono text-[#B6C5B5]">
-                    <span>Spent: ₹{spent.toFixed(2)} Cr</span>
-                    <span>Left: ₹{Number(team.remaining_purse).toFixed(2)} Cr</span>
-                  </div>
-                  <div className="space-y-1.5 pt-2 border-t border-[#35574B]">
-                    {squad.length === 0 ? (
-                      <div className="text-xs text-[#B6C5B5] italic">No players acquired</div>
-                    ) : (
-                      squad.map((p) => (
-                        <div key={p.id} className="flex items-center justify-between text-xs">
-                          <span className="truncate">{p.name}</span>
-                          <span className="font-mono text-[#C5A46D] shrink-0">
-                            ₹{Number(p.sold_price).toFixed(2)} Cr
-                            {p.rating != null ? ` • OVR ${p.rating}` : ''}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        /* LIVE AUCTION 3-COLUMN RESPONSIVE GRID */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* LEFT: PARTICIPATING TEAMS, PURSES & STATUS */}
-          <div className="lg:col-span-4 rounded-3xl border border-[#35574B] bg-[#193B33] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#C5A46D]" />
-                <h2 className="font-heading font-bold text-sm uppercase tracking-wider text-[#F5F0E5]">
-                  Franchises &amp; Status
-                </h2>
-              </div>
-              <span className="text-[11px] font-mono text-[#B6C5B5]">Cap: {maxSquadSize}</span>
+                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: myTeam.color }} />
+                  <span>{myTeam.name}</span>
+                  <span className="font-mono text-[11px] text-[#06B6D4]">
+                    ₹{Number(myTeam.remaining_purse).toFixed(2)} Cr
+                  </span>
+                </span>
+              )}
             </div>
 
-            <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs font-mono text-[#94A3B8]">
+                Lot <strong className="text-[#F8FAFC]">{Math.min(auctionState?.current_lot_index || 1, totalLots)}</strong> / {totalLots}
+                {' • '}
+                <span className="text-[#22C55E]">{soldPlayers.length} Sold</span>
+                {' • '}
+                <span className="text-[#F59E0B]">{unsoldPlayers.length} Unsold</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={onExitRoom}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#1E3258] bg-[#172542] text-xs font-heading font-semibold text-[#94A3B8] hover:text-white hover:border-[#2563EB] transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Exit View</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="w-full h-1.5 rounded-full bg-[#0B1220] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#2563EB] via-[#06B6D4] to-[#8B5CF6] transition-all duration-500"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* LAST AUTO-SETTLEMENT ANNOUNCEMENT BANNER */}
+        {lastSettlement && phase === 'live' && (
+          <div
+            className="rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-all"
+            style={{
+              backgroundColor: lastSettlement.type === 'unsold' ? 'rgba(245, 158, 11, 0.10)' : 'rgba(34, 197, 94, 0.10)',
+              borderColor: lastSettlement.type === 'unsold' ? 'rgba(245, 158, 11, 0.45)' : 'rgba(34, 197, 94, 0.45)',
+            }}
+          >
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm">
+              {lastSettlement.type === 'unsold' ? (
+                <XCircle className="w-5 h-5 text-[#F59E0B] shrink-0" />
+              ) : (
+                <Sparkles className="w-5 h-5 text-[#22C55E] shrink-0" />
+              )}
+              <span>
+                <strong className={lastSettlement.type === 'unsold' ? 'text-[#F59E0B]' : 'text-[#22C55E]'}>
+                  {lastSettlement.type === 'unsold' ? 'PREVIOUS LOT UNSOLD:' : 'PREVIOUS LOT SOLD:'}
+                </strong>{' '}
+                <strong className="text-[#F8FAFC]">{lastSettlement.playerName}</strong>
+                {lastSettlement.type !== 'unsold' && (
+                  <>
+                    {' → '}
+                    <span
+                      className="inline-flex items-center gap-1.5 font-bold px-2 py-0.5 rounded-md mx-1"
+                      style={{
+                        backgroundColor: `${lastSettlement.teamColor}26`,
+                        border: `1px solid ${lastSettlement.teamColor}`,
+                        color: '#F8FAFC',
+                      }}
+                    >
+                      {lastSettlement.teamName}
+                    </span>
+                    <span className="font-mono font-bold text-[#22C55E]">
+                      ₹{Number(lastSettlement.price).toFixed(2)} Cr
+                    </span>
+                  </>
+                )}
+              </span>
+            </div>
+            <span className="text-[11px] font-mono text-[#94A3B8]">Auto-settled on timer expiry</span>
+          </div>
+        )}
+
+        {/* COMPLETED AUCTION SUMMARY */}
+        {phase === 'completed' || room.status === 'completed' ? (
+          <div className="space-y-6">
+            <div className="rounded-3xl border border-[#2563EB]/40 bg-gradient-to-br from-[#111C33] via-[#172542] to-[#111C33] p-6 sm:p-8 text-center space-y-2 shadow-xl">
+              <Trophy className="w-12 h-12 text-[#F59E0B] mx-auto" />
+              <h1 className="font-heading font-extrabold text-2xl sm:text-4xl text-[#F8FAFC]">
+                Auction Complete
+              </h1>
+              <p className="text-xs sm:text-sm text-[#94A3B8]">
+                <span className="text-[#22C55E] font-semibold">{soldPlayers.length} Sold</span> •{' '}
+                <span className="text-[#F59E0B] font-semibold">{unsoldPlayers.length} Unsold</span> • Player ratings are now revealed.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {teams.map((team) => {
-                const owner = members.find((m) => m.team_id === team.id);
-                const teamSquadCount = players.filter(
-                  (p) => p.status === 'sold' && p.sold_to_team_id === team.id
-                ).length;
-                const isTopBidder = highestBidderTeam?.id === team.id;
-                const lotStatus = lotStatuses[team.id] || 'active';
-                const isOnline = owner && (owner.is_self || onlineMemberIds.has(owner.id));
-
-                let statusLabel = 'Active';
-                let statusBg = 'rgba(88, 182, 140, 0.16)';
-                let statusColor = '#58B68C';
-
-                if (isTopBidder) {
-                  statusLabel = 'Highest Bidder';
-                  statusBg = `${team.color}30`;
-                  statusColor = '#F5F0E5';
-                } else if (lotStatus === 'withdrawn') {
-                  statusLabel = 'Withdrawn';
-                  statusBg = 'rgba(216, 120, 120, 0.16)';
-                  statusColor = '#D87878';
-                } else if (lotStatus === 'not_interested') {
-                  statusLabel = 'Not Interested';
-                  statusBg = 'rgba(182, 197, 181, 0.15)';
-                  statusColor = '#B6C5B5';
-                }
-
+                const squad = soldPlayers.filter((p) => p.sold_to_team_id === team.id);
+                const spent = Number(team.starting_purse) - Number(team.remaining_purse);
                 return (
                   <div
                     key={team.id}
-                    className="rounded-2xl border p-3 transition-all"
-                    style={{
-                      backgroundColor: isTopBidder ? `${team.color}18` : '#244A40',
-                      borderColor: isTopBidder ? team.color : '#35574B',
-                    }}
+                    className="rounded-2xl border bg-[#111C33] p-4 space-y-3 shadow-md"
+                    style={{ borderColor: team.color }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-3.5 h-3.5 rounded-full shrink-0"
-                          style={{ backgroundColor: team.color }}
-                        />
-                        <div className="min-w-0">
-                          <div className="font-heading font-bold text-sm truncate text-[#F5F0E5]">
-                            {team.name}
-                          </div>
-                          <div className="text-[11px] text-[#B6C5B5] truncate">
-                            {owner ? owner.display_name : 'Unassigned'}{' '}
-                            {owner && (isOnline ? '• Online' : '• Offline')}
-                          </div>
-                        </div>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: team.color }} />
+                        <h3 className="font-heading font-bold text-base text-[#F8FAFC]">{team.name}</h3>
                       </div>
-
-                      <span
-                        className="px-2.5 py-0.5 rounded-full text-[10px] font-heading font-bold uppercase shrink-0 border"
-                        style={{
-                          backgroundColor: statusBg,
-                          borderColor: isTopBidder ? team.color : 'transparent',
-                          color: statusColor,
-                        }}
-                      >
-                        {statusLabel}
+                      <span className="font-mono text-xs px-2 py-0.5 rounded-md bg-[#172542] text-[#06B6D4]">
+                        {squad.length}/{maxSquadSize}
                       </span>
                     </div>
-
-                    <div className="mt-2 pt-2 border-t border-[#35574B]/70 flex items-center justify-between text-xs font-mono">
-                      <span className="text-[#C5A46D] font-bold">
-                        Purse: ₹{Number(team.remaining_purse).toFixed(2)} Cr
-                      </span>
-                      <span className="text-[#B6C5B5]">
-                        Squad: {teamSquadCount}/{maxSquadSize}
-                      </span>
+                    <div className="flex justify-between text-xs font-mono text-[#94A3B8]">
+                      <span>Spent: ₹{spent.toFixed(2)} Cr</span>
+                      <span className="text-[#22C55E]">Left: ₹{Number(team.remaining_purse).toFixed(2)} Cr</span>
+                    </div>
+                    <div className="space-y-1.5 pt-2 border-t border-[#1E3258]">
+                      {squad.length === 0 ? (
+                        <div className="text-xs text-[#94A3B8] italic">No players acquired</div>
+                      ) : (
+                        squad.map((p) => (
+                          <div key={p.id} className="flex items-center justify-between text-xs">
+                            <span className="truncate font-medium">{p.name}</span>
+                            <span className="font-mono text-[#06B6D4] shrink-0">
+                              ₹{Number(p.sold_price).toFixed(2)} Cr
+                              {p.rating != null ? ` • OVR ${p.rating}` : ''}
+                            </span>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
           </div>
-
-          {/* CENTRE: CURRENT PLAYER SPOTLIGHT + BID / WITHDRAW / NOT INTERESTED */}
-          <div className="lg:col-span-5 rounded-3xl border border-[#35574B] bg-[#193B33] p-5 sm:p-6 space-y-5">
-            {phase === 'lot_settled' && auctionState?.last_settlement ? (
-              <div className="py-8 text-center space-y-4">
-                {auctionState.last_settlement.type === 'unsold' ? (
-                  <>
-                    <XCircle className="w-14 h-14 text-[#D77A54] mx-auto" />
-                    <div className="font-heading font-extrabold text-3xl text-[#D77A54]">UNSOLD</div>
-                    <p className="text-sm text-[#B6C5B5]">
-                      No bids placed for <strong className="text-[#F5F0E5]">{auctionState.last_settlement.playerName}</strong>.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-14 h-14 text-[#58B68C] mx-auto" />
-                    <div className="font-heading font-extrabold text-3xl text-[#C5A46D]">
-                      {auctionState.last_settlement.type === 'last_bidder_base_price'
-                        ? 'BASE-PRICE SETTLEMENT'
-                        : 'SOLD!'}
-                    </div>
-                    <p className="text-sm text-[#B6C5B5]">
-                      <strong className="text-[#F5F0E5]">{auctionState.last_settlement.playerName}</strong> acquired by{' '}
-                      <span
-                        className="font-bold px-2 py-0.5 rounded-md"
-                        style={{
-                          backgroundColor: `${auctionState.last_settlement.teamColor}25`,
-                          color: '#F5F0E5',
-                          border: `1px solid ${auctionState.last_settlement.teamColor}`,
-                        }}
-                      >
-                        {auctionState.last_settlement.teamName}
-                      </span>{' '}
-                      for <strong className="font-mono text-[#C5A46D]">₹{Number(auctionState.last_settlement.price).toFixed(2)} Cr</strong>
-                    </p>
-                  </>
-                )}
-
-                {isHost ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => runAction('next_lot')}
-                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-heading font-bold text-xs uppercase tracking-wider bg-[#C5A46D] text-[#102C27] cursor-pointer disabled:opacity-50"
-                  >
-                    <span>Next Player</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <p className="text-xs text-[#B6C5B5]">Waiting for host to introduce the next player...</p>
-                )}
-              </div>
-            ) : currentPlayer ? (
-              <>
-                {/* Player Header + Timer */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-16 h-16 rounded-2xl bg-[#244A40] border border-[#35574B] flex items-center justify-center font-heading font-black text-2xl text-[#C5A46D] shrink-0 overflow-hidden">
-                      {currentPlayer.metadata?.image ? (
-                        <img
-                          src={currentPlayer.metadata.image}
-                          alt={currentPlayer.name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        currentPlayer.name.slice(0, 2).toUpperCase()
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-md bg-[#244A40] text-[10px] font-mono text-[#C5A46D] uppercase">
-                          {currentPlayer.role || currentPlayer.category || 'Player'}
-                        </span>
-                        <span className="text-[11px] font-mono text-[#B6C5B5]">
-                          Base: ₹{Number(currentPlayer.base_price).toFixed(2)} Cr
-                        </span>
-                      </div>
-                      <h1 className="font-heading font-extrabold text-2xl sm:text-3xl text-[#F5F0E5] truncate mt-1">
-                        {currentPlayer.name}
-                      </h1>
-                    </div>
-                  </div>
-
-                  <div className="px-3 py-2 rounded-2xl bg-[#102C27] border border-[#35574B] text-center shrink-0">
-                    <div className="flex items-center justify-center gap-1 text-[10px] font-mono text-[#B6C5B5]">
-                      <Clock className="w-3 h-3" />
-                      <span>{phase === 'paused' ? 'PAUSED' : 'TIMER'}</span>
-                    </div>
-                    <div className="font-mono font-bold text-xl text-[#C5A46D]">{secondsLeft}s</div>
-                  </div>
-                </div>
-
-                {/* Current Bid & Highest Bidder */}
-                <div className="rounded-2xl bg-[#102C27] border border-[#35574B] p-5 text-center space-y-2">
-                  <div className="text-[11px] font-heading font-bold uppercase tracking-widest text-[#B6C5B5]">
-                    {bidCount === 0 ? 'Opening Base Price' : 'Current Highest Bid'}
-                  </div>
-                  <div className="font-mono font-black text-4xl sm:text-5xl text-[#F5F0E5]">
-                    ₹{currentBid.toFixed(2)} Cr
-                  </div>
-
-                  {highestBidderTeam ? (
-                    <div
-                      className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-xs font-heading font-bold"
-                      style={{
-                        backgroundColor: `${highestBidderTeam.color}25`,
-                        borderColor: highestBidderTeam.color,
-                        color: '#F5F0E5',
-                      }}
-                    >
-                      <span
-                        className="w-2.5 h-2.5 rounded-full"
-                        style={{ backgroundColor: highestBidderTeam.color }}
-                      />
-                      <span>{highestBidderTeam.name}</span>
-                      <span className="text-[10px] font-mono uppercase opacity-80">Leading</span>
-                    </div>
-                  ) : (
-                    <div className="text-xs text-[#B6C5B5] italic">No bids placed yet</div>
-                  )}
-
-                  <div className="pt-2 border-t border-[#35574B]/60 text-[11px] font-mono text-[#B6C5B5]">
-                    {tierLabel}
-                  </div>
-                </div>
-
-                {/* THREE CLEAR PARTICIPANT ACTIONS: BID / WITHDRAW / NOT INTERESTED */}
-                <div className="space-y-3">
-                  <button
-                    type="button"
-                    disabled={!canBid}
-                    onClick={() => runAction('bid', auctionState?.version)}
-                    className="w-full py-4 px-5 rounded-2xl font-heading font-extrabold text-base sm:text-lg uppercase tracking-wider flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shadow-lg"
-                    style={{
-                      backgroundColor: myTeam?.color || '#C5A46D',
-                      color: '#101418',
-                    }}
-                  >
-                    <Gavel className="w-5 h-5" />
-                    <span>{bidCount === 0 ? `BID BASE PRICE ₹${nextBid.toFixed(2)} Cr` : `BID ₹${nextBid.toFixed(2)} Cr`}</span>
-                  </button>
-
-                  {bidDisabledReason && (
-                    <div className="text-center text-xs text-[#B6C5B5]">{bidDisabledReason}</div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      disabled={!canWithdrawOrPass}
-                      onClick={() => runAction('withdraw')}
-                      className="py-3 px-4 rounded-xl border border-[#D77A54]/60 bg-[#D77A54]/15 hover:bg-[#D77A54]/25 text-[#F5F0E5] font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <Hand className="w-4 h-4 text-[#D77A54]" />
-                      <span>Withdraw</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={!canWithdrawOrPass}
-                      onClick={() => runAction('not_interested')}
-                      className="py-3 px-4 rounded-xl border border-[#35574B] bg-[#244A40] hover:bg-[#2F5D50] text-[#F5F0E5] font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <Ban className="w-4 h-4 text-[#B6C5B5]" />
-                      <span>Not Interested</span>
-                    </button>
-                  </div>
-                </div>
-              </>
-            ) : null}
-          </div>
-
-          {/* RIGHT: HOST CONTROLS & REMAINING POOL */}
-          <div className="lg:col-span-3 space-y-4">
-            {isHost && (
-              <div className="rounded-3xl border border-[#C5A46D]/40 bg-[#193B33] p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-heading font-bold uppercase tracking-wider text-[#C5A46D]">
-                  <Crown className="w-4 h-4" />
-                  <span>Host Controls</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={busy || phase === 'lot_settled'}
-                    onClick={() => runAction(phase === 'paused' ? 'resume' : 'pause')}
-                    className="py-2 px-3 rounded-xl border border-[#35574B] bg-[#244A40] text-xs font-heading font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
-                  >
-                    {phase === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                    <span>{phase === 'paused' ? 'Resume' : 'Pause'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busy || !highestBidderTeam || phase === 'lot_settled'}
-                    onClick={() => runAction('settle_sold')}
-                    className="py-2 px-3 rounded-xl bg-[#58B68C] text-[#102C27] text-xs font-heading font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
-                  >
-                    <Gavel className="w-3.5 h-3.5" />
-                    <span>SOLD!</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={busy || phase === 'lot_settled'}
-                  onClick={() => runAction('settle_unsold')}
-                  className="w-full py-2 px-3 rounded-xl border border-[#35574B] bg-[#102C27] text-xs font-heading font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
-                >
-                  {bidCount > 0 ? (
-                    <>
-                      <AlertTriangle className="w-3.5 h-3.5 text-[#D77A54]" />
-                      <span>Settle @ Base Price (₹{Number(currentPlayer?.base_price || 0).toFixed(2)} Cr)</span>
-                    </>
-                  ) : (
-                    <>
-                      <XCircle className="w-3.5 h-3.5 text-[#B6C5B5]" />
-                      <span>Mark Unsold</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => runAction('end_auction')}
-                  className="w-full py-2 px-3 rounded-xl border border-red-500/40 bg-red-500/10 text-red-200 text-xs font-heading font-bold cursor-pointer disabled:opacity-40"
-                >
-                  End Auction
-                </button>
-              </div>
-            )}
-
-            {/* Authoritative Remaining Player Pool */}
-            <div className="rounded-3xl border border-[#35574B] bg-[#193B33] p-4 space-y-3">
+        ) : (
+          /* LIVE AUCTION 3-COLUMN RESPONSIVE GRID */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* LEFT: PARTICIPATING TEAMS, PURSES & STATUS */}
+            <div className="lg:col-span-4 rounded-3xl border border-[#1E3258] bg-[#111C33] p-4 space-y-3 shadow-lg">
               <div className="flex items-center justify-between">
-                <h3 className="font-heading font-bold text-xs uppercase tracking-wider text-[#F5F0E5]">
-                  Remaining Pool ({pendingPool.length})
-                </h3>
-                <span className="text-[11px] font-mono text-[#B6C5B5]">
-                  {soldPlayers.length} Sold • {unsoldPlayers.length} Unsold
-                </span>
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#06B6D4]" />
+                  <h2 className="font-heading font-bold text-sm uppercase tracking-wider text-[#F8FAFC]">
+                    Franchises &amp; Scoreboard
+                  </h2>
+                </div>
+                <span className="text-[11px] font-mono text-[#94A3B8]">Max {maxSquadSize}</span>
               </div>
 
-              <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
-                {pendingPool.map((p) => {
-                  const isCurrent = p.id === currentPlayer?.id;
+              <div className="space-y-2.5">
+                {teams.map((team) => {
+                  const owner = members.find((m) => m.team_id === team.id);
+                  const teamSquadCount = players.filter(
+                    (p) => p.status === 'sold' && p.sold_to_team_id === team.id
+                  ).length;
+                  const isTopBidder = highestBidderTeam?.id === team.id;
+                  const lotStatus = lotStatuses[team.id] || 'active';
+                  const isOnline = owner && (owner.is_self || onlineMemberIds.has(owner.id));
+
+                  let statusLabel = 'Active';
+                  let statusBg = 'rgba(6, 182, 212, 0.14)';
+                  let statusColor = '#06B6D4';
+
+                  if (isTopBidder) {
+                    statusLabel = 'Highest Bidder';
+                    statusBg = 'rgba(34, 197, 94, 0.20)';
+                    statusColor = '#22C55E';
+                  } else if (lotStatus === 'withdrawn') {
+                    statusLabel = 'Withdrawn';
+                    statusBg = 'rgba(239, 68, 68, 0.18)';
+                    statusColor = '#EF4444';
+                  } else if (lotStatus === 'not_interested') {
+                    statusLabel = 'Not Interested';
+                    statusBg = 'rgba(148, 163, 184, 0.16)';
+                    statusColor = '#94A3B8';
+                  }
+
                   return (
                     <div
-                      key={p.id}
-                      className="px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2"
+                      key={team.id}
+                      className="rounded-2xl border p-3 transition-all"
                       style={{
-                        backgroundColor: isCurrent ? '#102C27' : '#244A40',
-                        borderColor: isCurrent ? '#C5A46D' : '#35574B',
+                        backgroundColor: isTopBidder ? `${team.color}1E` : '#172542',
+                        borderColor: isTopBidder ? team.color : '#1E3258',
                       }}
                     >
-                      <span className="truncate font-semibold">
-                        {isCurrent ? '▶ ' : ''}
-                        {p.name}
-                      </span>
-                      <span className="font-mono text-[11px] text-[#C5A46D] shrink-0">
-                        ₹{Number(p.base_price).toFixed(2)}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-3.5 h-3.5 rounded-full shrink-0 ring-2 ring-white/15"
+                            style={{ backgroundColor: team.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-heading font-bold text-sm truncate text-[#F8FAFC]">
+                              {team.name}
+                            </div>
+                            <div className="text-[11px] text-[#94A3B8] truncate">
+                              {owner ? owner.display_name : 'Unassigned'}{' '}
+                              {owner && (
+                                <span className={isOnline ? 'text-[#22C55E]' : 'text-[#F59E0B]'}>
+                                  • {isOnline ? 'Online' : 'Offline'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[10px] font-heading font-bold uppercase shrink-0 border"
+                          style={{
+                            backgroundColor: statusBg,
+                            borderColor: isTopBidder ? '#22C55E' : 'transparent',
+                            color: statusColor,
+                          }}
+                        >
+                          {statusLabel}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 pt-2 border-t border-[#1E3258] flex items-center justify-between text-xs font-mono">
+                        <span className="text-[#06B6D4] font-bold">
+                          ₹{Number(team.remaining_purse).toFixed(2)} Cr
+                        </span>
+                        <span className="text-[#94A3B8]">
+                          Squad: <strong className="text-[#F8FAFC]">{teamSquadCount}</strong>/{maxSquadSize}
+                        </span>
+                      </div>
                     </div>
                   );
                 })}
               </div>
             </div>
+
+            {/* CENTRE: CURRENT PLAYER SPOTLIGHT + TIMER + ACTIONS */}
+            <div className="lg:col-span-5 rounded-3xl border border-[#2563EB]/40 bg-[#111C33] p-5 sm:p-6 space-y-5 shadow-xl">
+              {phase === 'lot_settled' && auctionState?.last_settlement ? (
+                <div className="py-8 text-center space-y-4">
+                  {auctionState.last_settlement.type === 'unsold' ? (
+                    <>
+                      <XCircle className="w-16 h-16 text-[#F59E0B] mx-auto" />
+                      <div className="font-heading font-extrabold text-3xl text-[#F59E0B]">UNSOLD</div>
+                      <p className="text-sm text-[#94A3B8]">
+                        No bids placed for <strong className="text-[#F8FAFC]">{auctionState.last_settlement.playerName}</strong>.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-16 h-16 text-[#22C55E] mx-auto" />
+                      <div className="font-heading font-extrabold text-3xl text-[#22C55E]">
+                        {auctionState.last_settlement.type === 'last_bidder_base_price'
+                          ? 'BASE-PRICE SETTLEMENT'
+                          : 'SOLD!'}
+                      </div>
+                      <p className="text-sm text-[#94A3B8]">
+                        <strong className="text-[#F8FAFC]">{auctionState.last_settlement.playerName}</strong> acquired by{' '}
+                        <span
+                          className="font-bold px-2.5 py-0.5 rounded-md"
+                          style={{
+                            backgroundColor: `${auctionState.last_settlement.teamColor}25`,
+                            color: '#F8FAFC',
+                            border: `1px solid ${auctionState.last_settlement.teamColor}`,
+                          }}
+                        >
+                          {auctionState.last_settlement.teamName}
+                        </span>{' '}
+                        for <strong className="font-mono text-[#22C55E]">₹{Number(auctionState.last_settlement.price).toFixed(2)} Cr</strong>
+                      </p>
+                    </>
+                  )}
+
+                  {isHost ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => runAction('next_lot')}
+                      className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-heading font-bold text-xs uppercase tracking-wider bg-gradient-to-r from-[#2563EB] to-[#06B6D4] text-white cursor-pointer disabled:opacity-50 shadow-lg"
+                    >
+                      <span>Next Player</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <p className="text-xs text-[#94A3B8]">Waiting for host to introduce the next player...</p>
+                  )}
+                </div>
+              ) : currentPlayer ? (
+                <>
+                  {/* Player Header + Countdown Timer */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[#172542] to-[#0B1220] border border-[#2563EB]/40 flex items-center justify-center font-heading font-black text-2xl text-[#06B6D4] shrink-0 overflow-hidden shadow-inner">
+                        {currentPlayer.metadata?.image ? (
+                          <img
+                            src={currentPlayer.metadata.image}
+                            alt={currentPlayer.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          currentPlayer.name.slice(0, 2).toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-md bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 text-[10px] font-mono font-semibold text-[#C4B5FD] uppercase">
+                            {currentPlayer.role || currentPlayer.category || 'Player'}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#94A3B8]">
+                            Base: <strong className="text-[#F8FAFC]">₹{Number(currentPlayer.base_price).toFixed(2)} Cr</strong>
+                          </span>
+                        </div>
+                        <h1 className="font-heading font-extrabold text-2xl sm:text-3xl text-[#F8FAFC] truncate mt-1">
+                          {currentPlayer.name}
+                        </h1>
+                        {currentPlayer.category && currentPlayer.role && (
+                          <p className="text-xs text-[#94A3B8] truncate">{currentPlayer.category}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`px-4 py-2.5 rounded-2xl border text-center shrink-0 transition-colors ${
+                        phase === 'paused'
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B] text-[#F59E0B]'
+                          : timerUrgent
+                          ? 'bg-[#EF4444]/15 border-[#EF4444] text-[#EF4444] animate-pulse'
+                          : timerWarning
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B] text-[#F59E0B]'
+                          : 'bg-[#0B1220] border-[#06B6D4]/50 text-[#06B6D4]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-center gap-1 text-[10px] font-mono uppercase opacity-90">
+                        <Clock className="w-3 h-3" />
+                        <span>{phase === 'paused' ? 'PAUSED' : 'CLOCK'}</span>
+                      </div>
+                      <div className="font-mono font-black text-2xl sm:text-3xl leading-tight">
+                        {secondsLeft}s
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Current Bid & Highest Bidder */}
+                  <div className="rounded-2xl bg-gradient-to-b from-[#0B1220] to-[#172542]/70 border border-[#1E3258] p-5 text-center space-y-2.5">
+                    <div className="text-[11px] font-heading font-bold uppercase tracking-widest text-[#94A3B8]">
+                      {bidCount === 0 ? 'Opening Base Price' : 'Current Highest Bid'}
+                    </div>
+                    <div className="font-mono font-black text-4xl sm:text-5xl text-[#F8FAFC] tracking-tight">
+                      ₹{currentBid.toFixed(2)} Cr
+                    </div>
+
+                    {highestBidderTeam ? (
+                      <div
+                        className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-xs font-heading font-bold shadow-sm"
+                        style={{
+                          backgroundColor: `${highestBidderTeam.color}28`,
+                          borderColor: highestBidderTeam.color,
+                          color: '#F8FAFC',
+                        }}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: highestBidderTeam.color }}
+                        />
+                        <span>{highestBidderTeam.name}</span>
+                        <span className="text-[10px] font-mono uppercase text-[#22C55E]">Leading</span>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-[#94A3B8] italic">
+                        No bids yet — auto-marks UNSOLD if timer reaches 0s
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-[#1E3258] flex items-center justify-center gap-2 text-[11px] font-mono text-[#06B6D4]">
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      <span>{tierLabel}</span>
+                    </div>
+                  </div>
+
+                  {/* THREE CLEAR PARTICIPANT ACTIONS: BID / WITHDRAW / NOT INTERESTED */}
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      disabled={!canBid}
+                      onClick={() => runAction('bid', auctionState?.version)}
+                      className="w-full py-4 px-5 rounded-2xl font-heading font-extrabold text-base sm:text-lg uppercase tracking-wider flex items-center justify-center gap-2.5 transition-all cursor-pointer bg-gradient-to-r from-[#2563EB] to-[#06B6D4] hover:from-[#1D4ED8] hover:to-[#0891B2] text-white shadow-lg shadow-[#2563EB]/25 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
+                    >
+                      <Gavel className="w-5 h-5" />
+                      <span>
+                        {bidCount === 0
+                          ? `BID BASE PRICE ₹${nextBid.toFixed(2)} Cr`
+                          : `BID ₹${nextBid.toFixed(2)} Cr`}
+                      </span>
+                    </button>
+
+                    {bidDisabledReason && (
+                      <div className="text-center text-xs text-[#F59E0B] font-medium">
+                        {bidDisabledReason}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        disabled={!canWithdrawOrPass}
+                        onClick={() => runAction('withdraw')}
+                        className="py-3 px-4 rounded-xl border border-[#EF4444]/60 bg-[#EF4444]/15 hover:bg-[#EF4444]/25 text-[#FCA5A5] hover:text-white font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Hand className="w-4 h-4 text-[#EF4444]" />
+                        <span>Withdraw</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!canWithdrawOrPass}
+                        onClick={() => runAction('not_interested')}
+                        className="py-3 px-4 rounded-xl border border-[#334155] bg-[#1E293B] hover:bg-[#334155] text-[#CBD5E1] hover:text-white font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Ban className="w-4 h-4 text-[#94A3B8]" />
+                        <span>Not Interested</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : null}
+            </div>
+
+            {/* RIGHT: HOST CONTROLS, UP NEXT & REMAINING POOL */}
+            <div className="lg:col-span-3 space-y-4">
+              {isHost && (
+                <div className="rounded-3xl border border-[#8B5CF6]/45 bg-[#111C33] p-4 space-y-3 shadow-lg">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-heading font-bold uppercase tracking-wider text-[#C4B5FD]">
+                      <Crown className="w-4 h-4 text-[#F59E0B]" />
+                      <span>Host Controls</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-[#94A3B8]">Auto-settle ON</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || phase === 'lot_settled'}
+                      onClick={() => runAction(phase === 'paused' ? 'resume' : 'pause')}
+                      className="py-2 px-3 rounded-xl border border-[#1E3258] bg-[#172542] hover:border-[#F59E0B] text-xs font-heading font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                    >
+                      {phase === 'paused' ? (
+                        <Play className="w-3.5 h-3.5 text-[#22C55E]" />
+                      ) : (
+                        <Pause className="w-3.5 h-3.5 text-[#F59E0B]" />
+                      )}
+                      <span>{phase === 'paused' ? 'Resume' : 'Pause'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={busy || !highestBidderTeam || phase === 'lot_settled'}
+                      onClick={() => runAction('settle_sold')}
+                      className="py-2 px-3 rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#0B1220] text-xs font-heading font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                    >
+                      <Gavel className="w-3.5 h-3.5" />
+                      <span>SOLD!</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={busy || phase === 'lot_settled'}
+                    onClick={() => runAction('settle_unsold')}
+                    className="w-full py-2 px-3 rounded-xl border border-[#1E3258] bg-[#172542] hover:border-[#F59E0B] text-xs font-heading font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+                  >
+                    {bidCount > 0 ? (
+                      <>
+                        <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B]" />
+                        <span>Settle @ Base (₹{Number(currentPlayer?.base_price || 0).toFixed(2)} Cr)</span>
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="w-3.5 h-3.5 text-[#94A3B8]" />
+                        <span>Mark Unsold</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => runAction('end_auction')}
+                    className="w-full py-2 px-3 rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 hover:bg-[#EF4444]/20 text-[#FCA5A5] text-xs font-heading font-bold cursor-pointer disabled:opacity-40 transition-colors"
+                  >
+                    End Auction
+                  </button>
+                </div>
+              )}
+
+              {/* Up Next Preview */}
+              {upcomingPlayers.length > 0 && (
+                <div className="rounded-3xl border border-[#1E3258] bg-[#111C33] p-4 space-y-2.5 shadow-lg">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-heading font-bold text-xs uppercase tracking-wider text-[#06B6D4]">
+                      Up Next
+                    </h3>
+                    <span className="text-[11px] font-mono text-[#94A3B8]">
+                      Next {upcomingPlayers.length}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {upcomingPlayers.map((p, idx) => (
+                      <div
+                        key={p.id}
+                        className="px-3 py-2 rounded-xl bg-[#172542] border border-[#1E3258] flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#F8FAFC] truncate">
+                            {idx + 1}. {p.name}
+                          </div>
+                          <div className="text-[10px] text-[#94A3B8] truncate">
+                            {p.role || p.category || 'Player'}
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] text-[#06B6D4] shrink-0">
+                          ₹{Number(p.base_price).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Authoritative Remaining Player Pool */}
+              <div className="rounded-3xl border border-[#1E3258] bg-[#111C33] p-4 space-y-3 shadow-lg">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-heading font-bold text-xs uppercase tracking-wider text-[#F8FAFC]">
+                    Remaining Pool ({pendingPool.length})
+                  </h3>
+                  <span className="text-[11px] font-mono text-[#94A3B8]">
+                    {soldPlayers.length} Sold • {unsoldPlayers.length} Unsold
+                  </span>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+                  {pendingPool.map((p) => {
+                    const isCurrent = p.id === currentPlayer?.id;
+                    return (
+                      <div
+                        key={p.id}
+                        className="px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2"
+                        style={{
+                          backgroundColor: isCurrent ? 'rgba(37, 99, 235, 0.18)' : '#172542',
+                          borderColor: isCurrent ? '#2563EB' : '#1E3258',
+                        }}
+                      >
+                        <span className="truncate font-semibold">
+                          {isCurrent ? '▶ ' : ''}
+                          {p.name}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#06B6D4] shrink-0">
+                          ₹{Number(p.base_price).toFixed(2)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

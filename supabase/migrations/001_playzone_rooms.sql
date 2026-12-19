@@ -204,11 +204,15 @@ CREATE TABLE IF NOT EXISTS public.room_auction_state (
   bid_count integer NOT NULL DEFAULT 0,
   timer_seconds integer NOT NULL DEFAULT 20,
   timer_expires_at timestamptz,
+  paused_remaining_seconds integer,
   lot_participant_statuses jsonb NOT NULL DEFAULT '{}'::jsonb,
   last_settlement jsonb,
   version bigint NOT NULL DEFAULT 1,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.room_auction_state
+  ADD COLUMN IF NOT EXISTS paused_remaining_seconds integer;
 
 CREATE TABLE IF NOT EXISTS public.room_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1292,6 +1296,12 @@ BEGIN
 
   v_is_host := (v_room.host_token_hash = v_token_hash AND v_caller.role = 'host');
 
+  -- If an auction lot's authoritative deadline has expired, settle it atomically on snapshot fetch
+  IF v_room.game_type = 'auction' AND v_room.status = 'in_progress' THEN
+    PERFORM public._auto_settle_expired_lot(v_room.id, v_caller.id);
+    SELECT * INTO v_room FROM public.rooms WHERE id = v_room.id;
+  END IF;
+
   SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.team_index ASC), '[]'::jsonb)
   INTO v_teams
   FROM public.room_teams t
@@ -1385,7 +1395,8 @@ BEGIN
     'config', v_config,
     'players', v_players,
     'auctionState', v_auction_state,
-    'events', v_events
+    'events', v_events,
+    'serverTime', now()
   );
 END;
 $$;
@@ -1719,8 +1730,153 @@ $$;
 -- =====================================================================
 -- 10b. AUTHORITATIVE ONLINE AUCTION ENGINE RPC
 -- Validates all bids, withdrawals, not-interested states, settlements,
--- and host lifecycle transitions atomically on the server.
+-- server-deadline auto-settlement, and host lifecycle transitions atomically.
 -- =====================================================================
+CREATE OR REPLACE FUNCTION public._auto_settle_expired_lot(
+  p_room_id uuid,
+  p_actor_member_id uuid DEFAULT NULL
+)
+RETURNS public.room_auction_state
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_room public.rooms%ROWTYPE;
+  v_state public.room_auction_state%ROWTYPE;
+  v_player public.room_players%ROWTYPE;
+  v_next_player public.room_players%ROWTYPE;
+  v_winning_team public.room_teams%ROWTYPE;
+  v_settle_price numeric(10,2);
+  v_settlement jsonb;
+BEGIN
+  SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id FOR UPDATE;
+  IF NOT FOUND OR v_room.status <> 'in_progress' OR v_room.game_type <> 'auction' OR v_room.expires_at <= now() THEN
+    SELECT * INTO v_state FROM public.room_auction_state WHERE room_id = p_room_id;
+    RETURN v_state;
+  END IF;
+
+  SELECT * INTO v_state FROM public.room_auction_state WHERE room_id = p_room_id FOR UPDATE;
+  IF NOT FOUND OR v_state.phase <> 'live' OR v_state.timer_expires_at IS NULL OR now() < v_state.timer_expires_at THEN
+    RETURN v_state;
+  END IF;
+
+  SELECT * INTO v_player FROM public.room_players WHERE id = v_state.current_player_id FOR UPDATE;
+  IF NOT FOUND OR v_player.status <> 'pending' THEN
+    RETURN v_state;
+  END IF;
+
+  IF v_state.highest_bidder_team_id IS NOT NULL AND v_state.bid_count > 0 THEN
+    v_settle_price := v_state.current_bid;
+    SELECT * INTO v_winning_team FROM public.room_teams WHERE id = v_state.highest_bidder_team_id FOR UPDATE;
+    IF FOUND AND v_winning_team.remaining_purse >= v_settle_price THEN
+      UPDATE public.room_teams
+      SET remaining_purse = round((remaining_purse - v_settle_price)::numeric, 2)
+      WHERE id = v_winning_team.id;
+
+      UPDATE public.room_players
+      SET status = 'sold', sold_to_team_id = v_winning_team.id, sold_price = v_settle_price
+      WHERE id = v_player.id;
+
+      v_settlement := jsonb_build_object(
+        'type', 'sold',
+        'autoSettled', true,
+        'playerId', v_player.id,
+        'playerName', v_player.name,
+        'teamId', v_winning_team.id,
+        'teamName', v_winning_team.name,
+        'teamColor', v_winning_team.color,
+        'price', v_settle_price,
+        'settledAt', now()
+      );
+    ELSE
+      UPDATE public.room_players
+      SET status = 'unsold', sold_to_team_id = NULL, sold_price = NULL
+      WHERE id = v_player.id;
+
+      v_settlement := jsonb_build_object(
+        'type', 'unsold',
+        'autoSettled', true,
+        'playerId', v_player.id,
+        'playerName', v_player.name,
+        'teamId', NULL,
+        'teamName', NULL,
+        'teamColor', NULL,
+        'price', NULL,
+        'settledAt', now()
+      );
+    END IF;
+  ELSE
+    UPDATE public.room_players
+    SET status = 'unsold', sold_to_team_id = NULL, sold_price = NULL
+    WHERE id = v_player.id;
+
+    v_settlement := jsonb_build_object(
+      'type', 'unsold',
+      'autoSettled', true,
+      'playerId', v_player.id,
+      'playerName', v_player.name,
+      'teamId', NULL,
+      'teamName', NULL,
+      'teamColor', NULL,
+      'price', NULL,
+      'settledAt', now()
+    );
+  END IF;
+
+  INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+  VALUES (p_room_id, p_actor_member_id, 'lot_settled', v_settlement);
+
+  SELECT * INTO v_next_player
+  FROM public.room_players
+  WHERE room_id = p_room_id AND status = 'pending'
+  ORDER BY player_order ASC
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    UPDATE public.room_auction_state
+    SET
+      phase = 'completed',
+      current_player_id = NULL,
+      highest_bidder_team_id = NULL,
+      highest_bidder_member_id = NULL,
+      bid_count = 0,
+      timer_expires_at = NULL,
+      paused_remaining_seconds = NULL,
+      last_settlement = v_settlement,
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
+    UPDATE public.rooms SET status = 'completed', updated_at = now() WHERE id = p_room_id;
+
+    INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+    VALUES (p_room_id, p_actor_member_id, 'auction_completed', '{}'::jsonb);
+  ELSE
+    UPDATE public.room_auction_state
+    SET
+      phase = 'live',
+      current_player_id = v_next_player.id,
+      current_lot_index = v_state.current_lot_index + 1,
+      current_bid = v_next_player.base_price,
+      highest_bidder_team_id = NULL,
+      highest_bidder_member_id = NULL,
+      bid_count = 0,
+      lot_participant_statuses = '{}'::jsonb,
+      last_settlement = v_settlement,
+      timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+      paused_remaining_seconds = NULL,
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+  END IF;
+
+  RETURN v_state;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.auction_room_action(
   p_room_id uuid,
   p_member_token text,
@@ -1786,6 +1942,9 @@ BEGIN
   IF p_action = 'bid' THEN
     IF v_state.phase <> 'live' THEN
       RAISE EXCEPTION 'Bidding is only allowed while the lot is live';
+    END IF;
+    IF v_state.timer_expires_at IS NOT NULL AND now() >= v_state.timer_expires_at THEN
+      RAISE EXCEPTION 'Timer expired — settling current player';
     END IF;
     IF p_expected_version IS NOT NULL AND v_state.version <> p_expected_version THEN
       RAISE EXCEPTION 'Auction state changed — please review the latest bid and try again';
@@ -1887,11 +2046,31 @@ BEGIN
       jsonb_build_object('teamId', v_caller.team_id, 'teamName', v_caller.team_name)
     );
 
+  ELSIF p_action = 'auto_settle' THEN
+    IF v_state.phase <> 'live' OR v_state.timer_expires_at IS NULL OR now() < v_state.timer_expires_at THEN
+      RETURN to_jsonb(v_state);
+    END IF;
+    IF p_expected_version IS NOT NULL AND v_state.version <> p_expected_version THEN
+      RETURN to_jsonb(v_state);
+    END IF;
+    v_state := public._auto_settle_expired_lot(p_room_id, v_caller.id);
+
   ELSIF p_action = 'pause' THEN
     IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
     IF v_state.phase <> 'live' THEN RAISE EXCEPTION 'Auction is not live'; END IF;
     UPDATE public.room_auction_state
-    SET phase = 'paused', version = v_state.version + 1, updated_at = now()
+    SET
+      phase = 'paused',
+      paused_remaining_seconds = GREATEST(
+        1,
+        LEAST(
+          COALESCE(v_state.timer_seconds, 20),
+          CEIL(EXTRACT(EPOCH FROM (COALESCE(v_state.timer_expires_at, now()) - now())))::integer
+        )
+      ),
+      timer_expires_at = NULL,
+      version = v_state.version + 1,
+      updated_at = now()
     WHERE room_id = p_room_id
     RETURNING * INTO v_state;
 
@@ -1901,7 +2080,8 @@ BEGIN
     UPDATE public.room_auction_state
     SET
       phase = 'live',
-      timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+      timer_expires_at = now() + make_interval(secs => COALESCE(v_state.paused_remaining_seconds, v_state.timer_seconds, 20)),
+      paused_remaining_seconds = NULL,
       version = v_state.version + 1,
       updated_at = now()
     WHERE room_id = p_room_id
@@ -2054,6 +2234,7 @@ $$;
 REVOKE ALL ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.get_room_preview(text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._auto_settle_expired_lot(uuid, uuid) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_room_preview(text, text) TO service_role;
