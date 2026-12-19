@@ -51,12 +51,20 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   const [busy, setBusy] = useState(false);
   const [onlineMemberIds, setOnlineMemberIds] = useState(new Set());
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
   const notifyPeersRef = useRef(() => {});
   const clockOffsetMsRef = useRef(0);
   const autoSettleVersionRef = useRef(null);
   const lastAnnouncedLotRef = useRef(null);
+  const refreshInFlightRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
 
   const refreshState = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    refreshInFlightRef.current = true;
     try {
       const data = await fetchRoomSnapshot(roomCode);
       if (!data) {
@@ -70,11 +78,23 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
       if (data.serverTime) {
         clockOffsetMsRef.current = new Date(data.serverTime).getTime() - Date.now();
       }
-      setSnapshot(data);
+      setSnapshot((prev) => {
+        const prevVer = Number(prev?.auctionState?.version || 0);
+        const nextVer = Number(data?.auctionState?.version || 0);
+        if (prev && prevVer > nextVer && data?.room?.status !== 'completed') {
+          return prev;
+        }
+        return data;
+      });
     } catch (err) {
       toast.error(err?.message || 'Failed to sync auction state.');
     } finally {
+      refreshInFlightRef.current = false;
       setLoading(false);
+      if (pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        refreshState();
+      }
     }
   }, [roomCode, onExitRoom]);
 
@@ -82,20 +102,23 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     refreshState();
   }, [refreshState]);
 
-  // Re-sync automatically when browser regains focus or network reconnects
+  // Re-sync automatically when browser regains focus, visibility, or network reconnects
   useEffect(() => {
     const handleReconnect = () => {
+      if (document.visibilityState === 'hidden') return;
       refreshState();
     };
     window.addEventListener('online', handleReconnect);
     window.addEventListener('focus', handleReconnect);
+    document.addEventListener('visibilitychange', handleReconnect);
     return () => {
       window.removeEventListener('online', handleReconnect);
       window.removeEventListener('focus', handleReconnect);
+      document.removeEventListener('visibilitychange', handleReconnect);
     };
   }, [refreshState]);
 
-  // Private Realtime Broadcast + Presence subscription
+  // Stable room-scoped Realtime Broadcast + Presence subscription (does NOT tear down on JWT refresh)
   useEffect(() => {
     const realtimeTopic = snapshot?.room?.realtime_topic;
     const memberId = snapshot?.currentMemberId;
@@ -103,21 +126,43 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
     const sub = subscribeToRoom(realtimeTopic, memberId, {
       roomCode,
-      realtimeJwt: snapshot?.realtimeJwt,
-      onRoomUpdate: () => {
+      onRoomUpdate: (payload) => {
+        if (payload?.auctionState?.version) {
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const prevVer = Number(prev?.auctionState?.version || 0);
+            if (Number(payload.auctionState.version) > prevVer) {
+              return { ...prev, auctionState: payload.auctionState };
+            }
+            return prev;
+          });
+        }
         refreshState();
       },
       onPresenceSync: (ids) => {
         setOnlineMemberIds(ids);
       },
+      onStatusChange: (status) => {
+        setRealtimeConnected(status === 'SUBSCRIBED');
+      },
     });
 
     notifyPeersRef.current = sub.notifyPeers;
     return () => {
+      setRealtimeConnected(false);
       notifyPeersRef.current = () => {};
       sub.unsubscribe();
     };
-  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, snapshot?.realtimeJwt, roomCode, refreshState]);
+  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, roomCode, refreshState]);
+
+  // Lightweight safety resync ONLY while Realtime channel is not SUBSCRIBED
+  useEffect(() => {
+    if (realtimeConnected || !snapshot?.room?.id) return undefined;
+    const fallbackId = setInterval(() => {
+      refreshState();
+    }, 3000);
+    return () => clearInterval(fallbackId);
+  }, [realtimeConnected, snapshot?.room?.id, refreshState]);
 
   // Toast announcement when an auto-settlement occurs
   useEffect(() => {

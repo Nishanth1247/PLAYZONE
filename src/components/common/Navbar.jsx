@@ -1,13 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuction } from '../../context/AuctionContext';
-import { usePartyGame } from '../../context/PartyGameContext';
 import { useBattleArena } from '../../context/BattleArenaContext';
 import { useTheme } from '../../theme/ThemeProvider';
 import { toast } from 'sonner';
 import {
   Gavel,
-  Gamepad2,
   Swords,
   Volume2,
   VolumeX,
@@ -35,12 +33,6 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
     setIsMuted,
     auction,
   } = useAuction();
-
-  const {
-    partyView,
-    selectedGame,
-    returnToArenaHome,
-  } = usePartyGame();
 
   const { battleState } = useBattleArena();
   const { theme } = useTheme();
@@ -264,17 +256,9 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
               >
                 Join Room
               </button>
-
-              <button
-                type="button"
-                onClick={() => setPlatformMode('dumb-charades')}
-                className="px-3.5 py-1.5 rounded-xl transition-all text-[#C4B5FD] hover:text-white hover:bg-[#8B5CF6]/20 cursor-pointer"
-              >
-                Dumb Charades
-              </button>
             </nav>
           ) : platformMode === 'auction' ? (
-            /* OFFLINE AUCTION ARENA SUB-NAV */
+            /* LOCAL AUCTION ARENA SUB-NAV */
             <nav className="flex items-center gap-1.5 font-heading text-xs">
               <button
                 type="button"
@@ -371,45 +355,6 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Exit Battle</span>
-              </button>
-            </nav>
-          ) : platformMode === 'party' ? (
-            /* PARTY ARENA SUB-NAV */
-            <nav className="flex items-center gap-1.5 font-heading text-xs">
-              <button
-                type="button"
-                onClick={returnToArenaHome}
-                className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
-                  partyView === 'arena'
-                    ? 'bg-gradient-to-r from-[#8B5CF6] to-[#2563EB] text-white font-bold shadow-md'
-                    : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#111C33]'
-                }`}
-              >
-                <Gamepad2 className="w-3.5 h-3.5" />
-                <span>Party Games</span>
-              </button>
-
-              {partyView === 'playing' && (
-                <div className="px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 shadow-sm bg-[#F59E0B] text-[#080F1E]">
-                  <Radio className="w-3.5 h-3.5 animate-pulse" />
-                  <span>{selectedGame?.title || 'Live Game'}</span>
-                </div>
-              )}
-
-              {partyView === 'results' && (
-                <div className="px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 bg-[#8B5CF6] text-white">
-                  <Trophy className="w-3.5 h-3.5" />
-                  <span>Results</span>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={handleReturnToHub}
-                className="ml-2 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 border border-[#1E3258] text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#111C33] cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Exit Party</span>
               </button>
             </nav>
           ) : null}
@@ -511,16 +456,6 @@ export const Navbar = ({ platformMode = 'home', setPlatformMode }) => {
                 className="p-2.5 rounded-xl font-bold text-left border border-[#8B5CF6]/40 bg-[#111C33] text-[#C4B5FD]"
               >
                 Create Battle
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPlatformMode('dumb-charades');
-                  setIsMobileMenuOpen(false);
-                }}
-                className="col-span-2 p-2.5 rounded-xl font-bold text-left border border-[#F59E0B]/40 bg-[#111C33] text-[#F59E0B]"
-              >
-                Dumb Charades
               </button>
             </div>
           </motion.div>

@@ -7,7 +7,39 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const MAX_BODY_BYTES = 512 * 1024;
-const ALLOWED_ACTIONS = new Set(['create', 'preview', 'join', 'snapshot']);
+const ALLOWED_ACTIONS = new Set(['create', 'preview', 'join', 'snapshot', 'auction_action', 'sync']);
+
+async function broadcastRoomSync(supabaseUrl, serviceRoleKey, topic, payload = {}) {
+  if (!topic) return;
+  try {
+    await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${serviceRoleKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic,
+            event: 'room_sync',
+            payload: { ...payload, ts: Date.now() },
+            private: true,
+          },
+          {
+            topic,
+            event: 'room_sync',
+            payload: { ...payload, ts: Date.now() },
+            private: false,
+          },
+        ],
+      }),
+    });
+  } catch {
+    // Non-fatal if broadcast notify fails
+  }
+}
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -239,28 +271,7 @@ Deno.serve(async (req) => {
     // Notify approved room members (especially the host) of the new join request via server-side broadcast
     const serverRealtimeTopic = data.realtimeTopic || null;
     if (serverRealtimeTopic && !data.reconnected) {
-      try {
-        await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
-          method: 'POST',
-          headers: {
-            apikey: serviceRoleKey,
-            Authorization: `Bearer ${serviceRoleKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messages: [
-              {
-                topic: serverRealtimeTopic,
-                event: 'room_sync',
-                payload: { ts: Date.now() },
-                private: true,
-              },
-            ],
-          }),
-        });
-      } catch {
-        // Non-fatal if broadcast notify fails
-      }
+      await broadcastRoomSync(supabaseUrl, serviceRoleKey, serverRealtimeTopic, { type: 'join_requested' });
     }
 
     const { realtimeTopic: _omitted, ...safeJoinData } = data;
@@ -300,6 +311,72 @@ Deno.serve(async (req) => {
       : null;
 
     return jsonResponse({ data: { ...data, realtimeJwt } });
+  }
+
+  if (action === 'auction_action') {
+    const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
+    const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim() : '';
+    const memberToken = typeof body.memberToken === 'string' ? body.memberToken.trim() : '';
+    const auctionAction = typeof body.auctionAction === 'string' ? body.auctionAction.trim() : '';
+    const expectedVersion = body.expectedVersion ?? null;
+
+    if (!roomId || !memberToken || !auctionAction) {
+      return jsonResponse({ error: 'roomId, memberToken, and auctionAction are required' }, 400);
+    }
+
+    const { data, error } = await admin.rpc('auction_room_action', {
+      p_room_id: roomId,
+      p_member_token: memberToken,
+      p_action: auctionAction,
+      p_expected_version: expectedVersion,
+    });
+
+    if (error) {
+      return jsonResponse({ error: error.message || `Auction action "${auctionAction}" failed` }, 400);
+    }
+
+    const { data: roomRow } = await admin
+      .from('rooms')
+      .select('id, realtime_secret')
+      .eq('id', roomId)
+      .maybeSingle();
+
+    if (roomRow?.realtime_secret) {
+      const topic = `playzone_room_${roomRow.id}_${roomRow.realtime_secret}`;
+      await broadcastRoomSync(supabaseUrl, serviceRoleKey, topic, {
+        type: 'auction_action',
+        action: auctionAction,
+        version: data?.version ?? null,
+        auctionState: data ?? null,
+      });
+    }
+
+    return jsonResponse({ data });
+  }
+
+  if (action === 'sync') {
+    const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim() : '';
+    const memberToken = typeof body.memberToken === 'string' ? body.memberToken.trim() : '';
+    if (!roomCode || !memberToken) {
+      return jsonResponse({ error: 'Room code and member token are required' }, 400);
+    }
+
+    const { data, error } = await admin.rpc('get_room_snapshot', {
+      p_room_code: roomCode,
+      p_member_token: memberToken,
+    });
+
+    if (error || !data?.room?.id || data.admissionStatus !== 'approved') {
+      return jsonResponse({ error: error?.message || 'Unauthorized' }, 401);
+    }
+
+    if (data.room.realtime_topic) {
+      await broadcastRoomSync(supabaseUrl, serviceRoleKey, data.room.realtime_topic, {
+        type: 'room_sync',
+      });
+    }
+
+    return jsonResponse({ data: { ok: true } });
   }
 
   return jsonResponse({ error: 'Unsupported action' }, 400);

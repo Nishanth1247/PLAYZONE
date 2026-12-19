@@ -37,8 +37,6 @@ export const GameRules = ({ initialTab = 'auction', onClose, onNavigateToGame })
   const tabs = [
     { id: 'auction', label: 'Auction Arena', icon: Gavel, subtitle: 'Franchise Bidding & Squad Assembly' },
     { id: 'battle', label: 'Battle Arena', icon: Swords, subtitle: 'Tactical Draft & Combat Clash' },
-    { id: 'charades', label: 'Dumb Charades', icon: FilmIconFallback, subtitle: 'Silent Acting & Pass-the-Screen' },
-    { id: 'whoami', label: 'Who Am I?', icon: HelpCircle, subtitle: 'Mystery Persona & 20 Questions' },
   ];
 
   return (
@@ -121,30 +119,6 @@ export const GameRules = ({ initialTab = 'auction', onClose, onNavigateToGame })
               transition={{ duration: 0.2 }}
             >
               <BattleRulesSection onPlay={() => onNavigateToGame?.('battle')} />
-            </motion.div>
-          )}
-
-          {activeTab === 'charades' && (
-            <motion.div
-              key="charades"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.2 }}
-            >
-              <CharadesRulesSection onPlay={() => onNavigateToGame?.('charades')} />
-            </motion.div>
-          )}
-
-          {activeTab === 'whoami' && (
-            <motion.div
-              key="whoami"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.2 }}
-            >
-              <WhoAmIRulesSection onPlay={() => onNavigateToGame?.('whoami')} />
             </motion.div>
           )}
         </AnimatePresence>

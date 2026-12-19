@@ -4,8 +4,6 @@ import {
   Gavel,
   Swords,
   LogIn,
-  Theater,
-  Gamepad2,
   ArrowRight,
   ChevronDown,
   Users,
@@ -14,7 +12,6 @@ import {
   Play,
   Zap,
   Trophy,
-  Clock,
   ShieldCheck,
 } from 'lucide-react';
 import { getSavedActiveRoomCode } from '../../services/roomService';
@@ -23,8 +20,6 @@ const SECTION_IDS = [
   { id: 'hero-section', label: 'Hero' },
   { id: 'game-auction', label: 'Auction Arena' },
   { id: 'game-battle', label: 'Battle Arena' },
-  { id: 'game-party', label: 'Party Arena' },
-  { id: 'game-charades', label: 'Dumb Charades' },
   { id: 'final-cta', label: 'Get Started' },
 ];
 
@@ -32,7 +27,6 @@ export const Home = ({
   onCreateAuction,
   onCreateBattle,
   onJoinRoom,
-  onOpenDumbCharades,
   onResumeRoom,
   onOpenOfflineAuction,
   onOpenOfflineBattle,
@@ -123,62 +117,6 @@ export const Home = ({
         { label: 'Stages', value: '2-Round Clash' },
         { label: 'Formats', value: 'League / Bracket' },
         { label: 'Rankings', value: 'Live MVP' },
-      ],
-      align: 'right',
-    },
-    {
-      id: 'game-party',
-      index: '03',
-      title: 'Party Arena',
-      tagline: 'Pass-the-Laptop Social Showdowns',
-      description:
-        'Built for living rooms, hostels, and watch parties. Rotate teams on a single device with privacy-shielded prompt reveals, live streak multipliers, and instant scoreboards.',
-      features: [
-        'Zero setup friction — play locally in seconds',
-        'Pass-the-laptop privacy screen protects secret prompts',
-        'Custom prompt collections & downloadable templates',
-      ],
-      icon: Gamepad2,
-      accent: '#22C55E',
-      gradient: 'from-[#06B6D4] to-[#22C55E]',
-      borderGlow: 'border-[#22C55E]/40',
-      badge: 'Local Multiplayer',
-      ctaLabel: 'Open Party Arena',
-      onPrimary: onOpenDumbCharades,
-      secondaryLabel: 'Join Online Room',
-      onSecondary: onJoinRoom,
-      visualStats: [
-        { label: 'Teams', value: '2–4 Franchises' },
-        { label: 'Privacy', value: 'Shielded Turns' },
-        { label: 'Prompts', value: '100% Unique' },
-      ],
-      align: 'left',
-    },
-    {
-      id: 'game-charades',
-      index: '04',
-      title: 'Dumb Charades',
-      tagline: 'Act Fast. Beat the 50% Early-Guess Bonus.',
-      description:
-        'Classic acting & guessing upgraded with custom movie/pop-culture packs, configurable timers, streak bonuses, and an automatic +1 Early Guess Bonus for lightning-fast teams.',
-      features: [
-        'Early Guess Bonus (+1 Pt within first 50% of timer)',
-        'Streak bonuses (+2 at 3x, +5 at 5x) & custom penalties',
-        'Supports JSON, CSV, and TXT prompt packs',
-      ],
-      icon: Theater,
-      accent: '#F59E0B',
-      gradient: 'from-[#8B5CF6] to-[#F59E0B]',
-      borderGlow: 'border-[#F59E0B]/40',
-      badge: 'Party Favorite',
-      ctaLabel: 'Play Dumb Charades',
-      onPrimary: onOpenDumbCharades,
-      secondaryLabel: null,
-      onSecondary: null,
-      visualStats: [
-        { label: 'Early Bonus', value: '+1 Pt (<50%)' },
-        { label: 'Streaks', value: 'Up to +5 Pts' },
-        { label: 'Templates', value: 'JSON / CSV / TXT' },
       ],
       align: 'right',
     },
@@ -285,7 +223,7 @@ export const Home = ({
 
               <p className="text-sm sm:text-base lg:text-lg leading-relaxed text-[#94A3B8] max-w-2xl">
                 Launch live Auction Arena &amp; Battle Arena rooms across devices with server-authoritative timers,
-                or jump into pass-and-play Party Arena &amp; Dumb Charades.
+                or play local multiplayer pass-and-play tournaments.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">

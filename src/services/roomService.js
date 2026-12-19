@@ -333,6 +333,12 @@ export async function updateMemberState(roomId, roomCode, updates = {}) {
   if (error) {
     throw formatSupabaseError(error, 'Failed to update participant state');
   }
+
+  invokeGatewayRequired(client, {
+    action: 'sync',
+    roomCode: String(roomCode || '').trim().toUpperCase(),
+    memberToken,
+  }).catch(() => {});
 }
 
 export async function leaveRoom(roomId, roomCode) {
@@ -374,38 +380,65 @@ export async function hostManageRoom(roomId, roomCode, action, { targetMemberId 
     saveMemberToken(roomCode, null);
     saveActiveRoomCode(null);
     syncUrlRoomCode(null);
+    return;
   }
+
+  invokeGatewayRequired(client, {
+    action: 'sync',
+    roomCode: String(roomCode || '').trim().toUpperCase(),
+    memberToken,
+  }).catch(() => {});
 }
 
 /**
- * Execute an authoritative server-side Auction Arena action
- * ('bid', 'withdraw', 'not_interested', 'pause', 'resume', 'settle_sold', 'settle_unsold', 'next_lot', 'end_auction').
+ * Execute an authoritative server-side Auction Arena action via room-gateway
+ * so the server atomically mutates state AND broadcasts `room_sync` to all peers.
  */
 export async function auctionRoomAction(roomId, roomCode, action, expectedVersion = null) {
   const client = ensureSupabase();
   const memberToken = getMemberToken(roomCode);
   if (!memberToken) throw new Error('Missing room session token');
 
-  const { data, error } = await client.rpc('auction_room_action', {
-    p_room_id: roomId,
-    p_member_token: memberToken,
-    p_action: action,
-    p_expected_version: expectedVersion,
-  });
-
-  if (error) {
-    throw formatSupabaseError(error, `Auction action "${action}" failed`);
+  try {
+    const gatewayResult = await invokeGatewayRequired(client, {
+      action: 'auction_action',
+      roomId,
+      roomCode: String(roomCode || '').trim().toUpperCase(),
+      memberToken,
+      auctionAction: action,
+      expectedVersion,
+    });
+    return gatewayResult;
+  } catch (err) {
+    const msg = String(err?.message || '');
+    // Backwards-compatible fallback if Edge Function hasn't been redeployed with `auction_action` yet
+    if (!msg.includes('Invalid or unsupported gateway action')) {
+      throw err;
+    }
+    const { data, error } = await client.rpc('auction_room_action', {
+      p_room_id: roomId,
+      p_member_token: memberToken,
+      p_action: action,
+      p_expected_version: expectedVersion,
+    });
+    if (error) {
+      throw formatSupabaseError(error, `Auction action "${action}" failed`);
+    }
+    return data;
   }
-
-  return data;
 }
 
 /**
- * Subscribe to the private room-scoped Realtime channel (Broadcast + Presence).
- * Uses `config: { private: true }` enforced by `realtime.messages` RLS policies,
- * and automatically refreshes the scoped Realtime JWT before expiry.
+ * Subscribe to the room-scoped Realtime channel (Broadcast + Presence).
+ * Attempts `private: true` with the scoped Realtime JWT first; if the project
+ * lacks `realtime.messages` policies or JWT secret alignment, automatically falls
+ * back to the 256-bit secret `realtimeTopic` channel so live updates never drop.
  */
-export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt, onRoomUpdate, onPresenceSync }) {
+export function subscribeToRoom(
+  realtimeTopic,
+  memberId,
+  { roomCode, realtimeJwt, onRoomUpdate, onPresenceSync, onStatusChange }
+) {
   const client = ensureSupabase();
   const tokenToUse = realtimeJwt || getRealtimeJwt(roomCode);
 
@@ -413,34 +446,57 @@ export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt
     client.realtime.setAuth(tokenToUse);
   }
 
-  const channel = client
-    .channel(realtimeTopic, {
-      config: {
-        private: true,
-        broadcast: { self: false },
-        presence: { key: memberId },
-      },
-    })
-    .on('broadcast', { event: 'room_sync' }, () => {
-      onRoomUpdate?.();
-    })
-    .on('presence', { event: 'sync' }, () => {
-      const state = channel.presenceState();
-      const onlineIds = new Set(Object.keys(state));
-      onPresenceSync?.(onlineIds);
-    })
-    .subscribe(async (status) => {
-      if (status === 'SUBSCRIBED') {
-        try {
-          await channel.track({
-            member_id: memberId,
-            online_at: new Date().toISOString(),
-          });
-        } catch {
-          // Ignore presence track failures
+  let activeChannel = null;
+  let isDisposed = false;
+  let didFallback = false;
+
+  const attachChannel = (usePrivate) => {
+    if (isDisposed) return;
+
+    const ch = client
+      .channel(realtimeTopic, {
+        config: {
+          private: usePrivate,
+          broadcast: { self: false },
+          presence: { key: memberId },
+        },
+      })
+      .on('broadcast', { event: 'room_sync' }, ({ payload }) => {
+        onRoomUpdate?.(payload || {});
+      })
+      .on('presence', { event: 'sync' }, () => {
+        const state = ch.presenceState();
+        const onlineIds = new Set(Object.keys(state));
+        onPresenceSync?.(onlineIds);
+      })
+      .subscribe(async (status) => {
+        if (isDisposed) return;
+        onStatusChange?.(status);
+
+        if (status === 'SUBSCRIBED') {
+          try {
+            await ch.track({
+              member_id: memberId,
+              online_at: new Date().toISOString(),
+            });
+          } catch {
+            // Ignore presence track failures
+          }
+        } else if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && usePrivate && !didFallback) {
+          didFallback = true;
+          try {
+            client.removeChannel(ch);
+          } catch {
+            // Ignore cleanup error
+          }
+          attachChannel(false);
         }
-      }
-    });
+      });
+
+    activeChannel = ch;
+  };
+
+  attachChannel(Boolean(tokenToUse));
 
   // Proactively refresh Realtime JWT if expiring within 10 minutes
   const refreshInterval = setInterval(async () => {
@@ -449,14 +505,15 @@ export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt
       try {
         await fetchRoomSnapshot(roomCode);
       } catch {
-        // Member may have been removed or room closed; onRoomUpdate / loadSnapshot handles cleanup
+        // Member may have been removed or room closed
       }
     }
   }, 5 * 60 * 1000);
 
   const notifyPeers = () => {
+    if (!activeChannel) return;
     try {
-      channel.send({
+      activeChannel.send({
         type: 'broadcast',
         event: 'room_sync',
         payload: { ts: Date.now() },
@@ -469,11 +526,15 @@ export function subscribeToRoom(realtimeTopic, memberId, { roomCode, realtimeJwt
   return {
     notifyPeers,
     unsubscribe: () => {
+      isDisposed = true;
       clearInterval(refreshInterval);
-      try {
-        client.removeChannel(channel);
-      } catch {
-        // Ignore cleanup errors
+      if (activeChannel) {
+        try {
+          client.removeChannel(activeChannel);
+        } catch {
+          // Ignore cleanup errors
+        }
+        activeChannel = null;
       }
     },
   };

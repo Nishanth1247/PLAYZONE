@@ -259,7 +259,6 @@ export const ChatGPTImportGenerator = ({ defaultGameType = 'auction', defaultCou
           >
             <option value="auction">Auction Players</option>
             <option value="battle">Battle Arena</option>
-            <option value="charades">Dumb Charades</option>
           </select>
         </div>
 

@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { AuctionProvider, useAuction } from './context/AuctionContext';
-import { PartyGameProvider, usePartyGame } from './context/PartyGameContext';
 import { BattleArenaProvider, useBattleArena } from './context/BattleArenaContext';
-import { ThemeProvider, useTheme } from './theme/ThemeProvider';
+import { ThemeProvider } from './theme/ThemeProvider';
 import { Navbar } from './components/common/Navbar';
 import { Home } from './components/landing/Home';
 import { SetupWizard } from './components/setup/SetupWizard';
@@ -11,10 +10,6 @@ import { LiveAuction } from './components/auction/LiveAuction';
 import { TeamDashboard } from './components/teams/TeamDashboard';
 import { UnsoldManager } from './components/unsold/UnsoldManager';
 import { ResultsScreen } from './components/results/ResultsScreen';
-import { PartyArenaHome } from './components/party/PartyArenaHome';
-import { PartyGameLobby } from './components/party/PartyGameLobby';
-import { PartyGameRunner } from './components/party/PartyGameRunner';
-import { PartyResultsScreen } from './components/party/PartyResultsScreen';
 import { BattleArenaManager } from './components/battle/BattleArenaManager';
 import { GameRules } from './components/rules/GameRules';
 import { FranchiseManager } from './components/franchise/FranchiseManager';
@@ -33,9 +28,7 @@ import {
   saveActiveRoomCode,
   syncUrlRoomCode,
 } from './services/roomService';
-import { GAME_REGISTRY } from './services/party/gameRegistry';
 import { Toaster } from './components/ui/Toaster';
-import { WifiOff, Heart, BookOpen } from 'lucide-react';
 
 const MainContent = ({
   platformMode,
@@ -50,13 +43,6 @@ const MainContent = ({
 }) => {
   const { activePage, setActivePage, launchHubTournament, createNewAuction } = useAuction();
   const { launchBattleHubTournament, initializeBattleTournament } = useBattleArena();
-  const { partyView, openGameLobby } = usePartyGame();
-
-  const handleOpenDumbCharades = () => {
-    setPlatformMode('party');
-    const charadesGame = GAME_REGISTRY.find((g) => g.id === 'party_dumb_charades');
-    if (charadesGame) openGameLobby(charadesGame);
-  };
 
   const handleLaunchRoomGame = (snapshot) => {
     if (!snapshot?.room) return;
@@ -129,7 +115,6 @@ const MainContent = ({
               setPendingJoinCode('');
               setPlatformMode('join-room');
             }}
-            onOpenDumbCharades={handleOpenDumbCharades}
             onResumeRoom={(code) => {
               setActiveRoomCode(code);
               syncUrlRoomCode(code);
@@ -249,14 +234,6 @@ const MainContent = ({
                 setActivePage('setup');
               } else if (game === 'battle') {
                 setPlatformMode('battle');
-              } else if (game === 'charades') {
-                setPlatformMode('party');
-                const charadesGame = GAME_REGISTRY.find(g => g.id === 'party_dumb_charades');
-                if (charadesGame) openGameLobby(charadesGame);
-              } else if (game === 'whoami') {
-                setPlatformMode('party');
-                const whoAmIGame = GAME_REGISTRY.find(g => g.id === 'party_who_am_i');
-                if (whoAmIGame) openGameLobby(whoAmIGame);
               }
             }}
           />
@@ -265,27 +242,14 @@ const MainContent = ({
         <div key="franchise_manager" className="transition-opacity duration-300">
           <FranchiseManager onNavigateToArena={(arena) => setPlatformMode(arena || 'auction')} />
         </div>
-      ) : platformMode === 'party' ? (
-        <div key={`party_${partyView}`} className="transition-opacity duration-300">
-          {partyView === 'arena' && (
-            <PartyArenaHome onSwitchToAuction={() => setPlatformMode('auction')} />
-          )}
-          {partyView === 'lobby' && <PartyGameLobby />}
-          {partyView === 'playing' && <PartyGameRunner />}
-          {partyView === 'results' && <PartyResultsScreen />}
-        </div>
       ) : platformMode === 'battle' ? (
         <div key="battle_arena" className="transition-opacity duration-300">
           <BattleArenaManager
             onSwitchToAuction={() => setPlatformMode('auction')}
-            onSwitchToParty={() => setPlatformMode('party')}
           />
         </div>
       ) : (
         <div key={`auction_${activePage}`} className="transition-opacity duration-300">
-          {activePage === 'home' && (
-            <Home onSwitchToParty={() => setPlatformMode('party')} />
-          )}
           {activePage === 'setup' && <SetupWizard />}
           {activePage === 'live' && <LiveAuction />}
           {activePage === 'teams' && <TeamDashboard />}
@@ -313,7 +277,6 @@ export function AppContent() {
   });
 
   const { activePage } = useAuction();
-  const { openGameLobby } = usePartyGame();
 
   // Deep-link & browser refresh recovery for ?room=CODE
   React.useEffect(() => {
@@ -355,6 +318,12 @@ export function AppContent() {
   React.useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [platformMode]);
+
+  React.useEffect(() => {
+    if (platformMode === 'auction' && activePage === 'home') {
+      setPlatformMode('home');
+    }
+  }, [platformMode, activePage]);
 
   React.useEffect(() => {
     const handleOpenRules = (e) => {
@@ -411,12 +380,6 @@ export function AppContent() {
   }, [platformMode]);
 
   const handleModeChange = (mode) => {
-    if (mode === 'dumb-charades') {
-      setPlatformMode('party');
-      const charadesGame = GAME_REGISTRY.find((g) => g.id === 'party_dumb_charades');
-      if (charadesGame) openGameLobby(charadesGame);
-      return;
-    }
     if (mode === 'rules') {
       if (platformMode !== 'rules') {
         setPreviousMode(platformMode);
@@ -457,65 +420,17 @@ export function AppContent() {
           initialArena={broadcastConfig.arena}
         />
         <Toaster />
-
-        {/* Adaptive Global Footer */}
-        <AdaptiveFooter onOpenRules={() => handleModeChange('rules')} />
       </div>
     </ThemeProvider>
   );
 }
 
-const AdaptiveFooter = ({ onOpenRules }) => {
-  const { theme, isDark } = useTheme();
-
-  return (
-    <footer 
-      className="border-t py-4 px-6 text-center text-xs print:hidden transition-colors duration-200"
-      style={{
-        backgroundColor: theme.colors.card,
-        borderColor: theme.colors.border,
-        color: theme.colors.textSecondary,
-      }}
-    >
-      <div className="max-w-[1700px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-2 font-heading tracking-wide">
-          <span className="font-bold" style={{ color: theme.colors.text }}>PLAYZONE</span>
-          <span>•</span>
-          <span>Auction, Battle & Party Tournament Hub</span>
-          <span>•</span>
-          <span className="font-mono text-[11px] opacity-75">{theme.name}</span>
-        </div>
-
-        <div className="flex items-center gap-4">
-          <button
-            onClick={onOpenRules}
-            className="flex items-center gap-1.5 text-[11px] font-semibold font-heading tracking-wider transition-colors hover:underline"
-            style={{ color: theme.colors.accentPrimary }}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            OFFICIAL RULEBOOKS
-          </button>
-          <span>•</span>
-          <span className="flex items-center gap-1.5 text-[11px] font-semibold font-heading tracking-wider">
-            <WifiOff className="w-3.5 h-3.5" />
-            100% PASS-AND-PLAY OFFLINE
-          </span>
-          <span>•</span>
-          <span>1 Laptop • 2–10+ Franchises • Zero Login</span>
-        </div>
-      </div>
-    </footer>
-  );
-};
-
 export function App() {
   return (
     <AuctionProvider>
-      <PartyGameProvider>
-        <BattleArenaProvider>
-          <AppContent />
-        </BattleArenaProvider>
-      </PartyGameProvider>
+      <BattleArenaProvider>
+        <AppContent />
+      </BattleArenaProvider>
     </AuctionProvider>
   );
 }

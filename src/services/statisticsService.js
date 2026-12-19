@@ -7,7 +7,6 @@
 
 import { tournamentHubService } from './tournamentHubService.js';
 import { franchiseService } from './franchiseService.js';
-import { getSavedDumbCharadesState } from './party/dumbCharadesEngine.js';
 
 export const statisticsService = {
   /**
@@ -358,25 +357,14 @@ export const statisticsService = {
     }));
     playerRecords.sort((a, b) => b.timesAcquired - a.timesAcquired || b.highestPrice - a.highestPrice);
 
-    // 6. Party Records Derivation
-    const dumbCharadesState = getSavedDumbCharadesState();
-    let dcSessionsCount = dumbCharadesState ? 1 : 0;
-    let dcTurns = dumbCharadesState?.turnHistory || [];
-    let dcTotalFound = dcTurns.filter((t) => t.result === 'found').length;
-    let dcEarlyGuesses = dcTurns.filter((t) => t.isEarlyGuess).length;
-    let dcEarlyBonusPoints = dcEarlyGuesses; // +1 pt per early guess
-
-    // Highest party team score
-    let highestPartyScore = 0;
-    let bestPartyTeamName = 'N/A';
-    if (dumbCharadesState?.teamStats) {
-      Object.values(dumbCharadesState.teamStats).forEach((ts) => {
-        if (ts.score > highestPartyScore) {
-          highestPartyScore = ts.score;
-          bestPartyTeamName = ts.teamName;
-        }
-      });
-    }
+    // 6. Party Records (removed)
+    const dcSessionsCount = 0;
+    const dcTurns = [];
+    const dcTotalFound = 0;
+    const dcEarlyGuesses = 0;
+    const dcEarlyBonusPoints = 0;
+    const highestPartyScore = 0;
+    const bestPartyTeamName = 'N/A';
 
     // 7. Overview High-Level Summary
     const mostSuccessful = franchiseRankings[0] || null;

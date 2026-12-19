@@ -29,25 +29,22 @@ import { BroadcastSettingsModal } from './BroadcastSettingsModal';
 import { FranchiseIntroduction } from './FranchiseIntroduction';
 import { AuctionBroadcast } from './AuctionBroadcast';
 import { BattleBroadcast } from './BattleBroadcast';
-import { PartyBroadcast } from './PartyBroadcast';
 import { ChampionshipCeremony } from './ChampionshipCeremony';
 import { ChampionshipBracket } from '../tournaments/ChampionshipBracket';
 import { tournamentFormatService } from '../../services/tournamentFormatService';
 import { useAuction } from '../../context/AuctionContext';
 import { useBattleArena } from '../../context/BattleArenaContext';
-import { usePartyGame } from '../../context/PartyGameContext';
 
 export const BroadcastMode = ({
   isOpen,
   onClose,
   initialTournamentId = null,
   initialMode = 'live', // 'live' | 'ceremony'
-  initialArena = null, // 'auction' | 'battle' | 'party'
+  initialArena = null, // 'auction' | 'battle'
 }) => {
   // Context states
   const { auction } = useAuction();
   const { battleState } = useBattleArena();
-  const { selectedGame, partyState } = usePartyGame();
 
   // Settings & Tournament Resolution
   const [settings, setSettings] = useState(() => broadcastService.getSettings());
@@ -410,14 +407,6 @@ export const BroadcastMode = ({
                     {activeArena === 'battle' && (
                       <BattleBroadcast
                         battleState={battleState}
-                        tournament={tournament}
-                        standings={standings}
-                      />
-                    )}
-                    {activeArena === 'party' && (
-                      <PartyBroadcast
-                        partyState={partyState}
-                        selectedGame={selectedGame}
                         tournament={tournament}
                         standings={standings}
                       />
