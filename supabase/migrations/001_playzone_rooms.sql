@@ -195,7 +195,7 @@ CREATE INDEX IF NOT EXISTS idx_room_players_room_id ON public.room_players (room
 
 CREATE TABLE IF NOT EXISTS public.room_auction_state (
   room_id uuid PRIMARY KEY REFERENCES public.rooms(id) ON DELETE CASCADE,
-  phase text NOT NULL DEFAULT 'live' CHECK (phase IN ('live', 'paused', 'lot_settled', 'completed')),
+  phase text NOT NULL DEFAULT 'live' CHECK (phase IN ('reveal', 'live', 'paused', 'lot_settled', 'completed')),
   current_player_id uuid REFERENCES public.room_players(id) ON DELETE SET NULL,
   current_lot_index integer NOT NULL DEFAULT 1,
   current_bid numeric(10,2) NOT NULL DEFAULT 0,
@@ -205,6 +205,9 @@ CREATE TABLE IF NOT EXISTS public.room_auction_state (
   timer_seconds integer NOT NULL DEFAULT 20,
   timer_expires_at timestamptz,
   paused_remaining_seconds integer,
+  reveal_started_at timestamptz,
+  reveal_batch_seconds integer NOT NULL DEFAULT 30,
+  reveal_total_batches integer NOT NULL DEFAULT 1,
   lot_participant_statuses jsonb NOT NULL DEFAULT '{}'::jsonb,
   last_settlement jsonb,
   version bigint NOT NULL DEFAULT 1,
@@ -212,7 +215,17 @@ CREATE TABLE IF NOT EXISTS public.room_auction_state (
 );
 
 ALTER TABLE public.room_auction_state
-  ADD COLUMN IF NOT EXISTS paused_remaining_seconds integer;
+  ADD COLUMN IF NOT EXISTS paused_remaining_seconds integer,
+  ADD COLUMN IF NOT EXISTS reveal_started_at timestamptz,
+  ADD COLUMN IF NOT EXISTS reveal_batch_seconds integer NOT NULL DEFAULT 30,
+  ADD COLUMN IF NOT EXISTS reveal_total_batches integer NOT NULL DEFAULT 1;
+
+DO $$
+BEGIN
+  ALTER TABLE public.room_auction_state DROP CONSTRAINT IF EXISTS room_auction_state_phase_check;
+  ALTER TABLE public.room_auction_state ADD CONSTRAINT room_auction_state_phase_check
+    CHECK (phase IN ('reveal', 'live', 'paused', 'lot_settled', 'completed'));
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.room_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1296,8 +1309,9 @@ BEGIN
 
   v_is_host := (v_room.host_token_hash = v_token_hash AND v_caller.role = 'host');
 
-  -- If an auction lot's authoritative deadline has expired, settle it atomically on snapshot fetch
+  -- If an auction reveal ceremony or lot deadline has expired, advance atomically on snapshot fetch
   IF v_room.game_type = 'auction' AND v_room.status = 'in_progress' THEN
+    PERFORM public._advance_reveal_if_expired(v_room.id, v_caller.id);
     PERFORM public._auto_settle_expired_lot(v_room.id, v_caller.id);
     SELECT * INTO v_room FROM public.rooms WHERE id = v_room.id;
   END IF;
@@ -1545,6 +1559,8 @@ DECLARE
   v_team public.room_teams%ROWTYPE;
   v_config public.room_game_config%ROWTYPE;
   v_first_player public.room_players%ROWTYPE;
+  v_player_count integer;
+  v_total_batches integer;
 BEGIN
   IF p_member_token IS NULL OR length(trim(p_member_token)) < 32 THEN
     RAISE EXCEPTION 'Unauthorized: valid host token required';
@@ -1676,13 +1692,21 @@ BEGIN
         RAISE EXCEPTION 'No pending players found in room pool';
       END IF;
 
+      SELECT count(*) INTO v_player_count
+      FROM public.room_players
+      WHERE room_id = p_room_id AND status = 'pending';
+
+      v_total_batches := GREATEST(1, CEIL(v_player_count::numeric / 10.0)::integer);
+
       INSERT INTO public.room_auction_state (
         room_id, phase, current_player_id, current_lot_index, current_bid,
         highest_bidder_team_id, highest_bidder_member_id, bid_count,
-        timer_seconds, timer_expires_at, lot_participant_statuses, last_settlement, version, updated_at
+        timer_seconds, timer_expires_at,
+        reveal_started_at, reveal_batch_seconds, reveal_total_batches,
+        lot_participant_statuses, last_settlement, version, updated_at
       ) VALUES (
         p_room_id,
-        'live',
+        'reveal',
         v_first_player.id,
         1,
         v_first_player.base_price,
@@ -1690,7 +1714,10 @@ BEGIN
         NULL,
         0,
         COALESCE(v_config.timer_duration, 20),
-        now() + make_interval(secs => COALESCE(v_config.timer_duration, 20)),
+        now() + make_interval(secs => (v_total_batches * 30)),
+        now(),
+        30,
+        v_total_batches,
         '{}'::jsonb,
         NULL,
         1,
@@ -1706,6 +1733,9 @@ BEGIN
         bid_count = 0,
         timer_seconds = EXCLUDED.timer_seconds,
         timer_expires_at = EXCLUDED.timer_expires_at,
+        reveal_started_at = EXCLUDED.reveal_started_at,
+        reveal_batch_seconds = EXCLUDED.reveal_batch_seconds,
+        reveal_total_batches = EXCLUDED.reveal_total_batches,
         lot_participant_statuses = '{}'::jsonb,
         last_settlement = NULL,
         version = public.room_auction_state.version + 1,
@@ -1730,8 +1760,49 @@ $$;
 -- =====================================================================
 -- 10b. AUTHORITATIVE ONLINE AUCTION ENGINE RPC
 -- Validates all bids, withdrawals, not-interested states, settlements,
--- server-deadline auto-settlement, and host lifecycle transitions atomically.
+-- reveal ceremony transitions, server-deadline auto-settlement, and host controls.
 -- =====================================================================
+CREATE OR REPLACE FUNCTION public._advance_reveal_if_expired(
+  p_room_id uuid,
+  p_actor_member_id uuid DEFAULT NULL
+)
+RETURNS public.room_auction_state
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_room public.rooms%ROWTYPE;
+  v_state public.room_auction_state%ROWTYPE;
+BEGIN
+  SELECT * INTO v_room FROM public.rooms WHERE id = p_room_id FOR UPDATE;
+  IF NOT FOUND OR v_room.status <> 'in_progress' OR v_room.game_type <> 'auction' OR v_room.expires_at <= now() THEN
+    SELECT * INTO v_state FROM public.room_auction_state WHERE room_id = p_room_id;
+    RETURN v_state;
+  END IF;
+
+  SELECT * INTO v_state FROM public.room_auction_state WHERE room_id = p_room_id FOR UPDATE;
+  IF NOT FOUND OR v_state.phase <> 'reveal' OR v_state.timer_expires_at IS NULL OR now() < v_state.timer_expires_at THEN
+    RETURN v_state;
+  END IF;
+
+  UPDATE public.room_auction_state
+  SET
+    phase = 'live',
+    timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+    paused_remaining_seconds = NULL,
+    version = v_state.version + 1,
+    updated_at = now()
+  WHERE room_id = p_room_id
+  RETURNING * INTO v_state;
+
+  INSERT INTO public.room_events (room_id, actor_member_id, event_type, payload)
+  VALUES (p_room_id, p_actor_member_id, 'reveal_completed', '{}'::jsonb);
+
+  RETURN v_state;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public._auto_settle_expired_lot(
   p_room_id uuid,
   p_actor_member_id uuid DEFAULT NULL
@@ -2046,6 +2117,27 @@ BEGIN
       jsonb_build_object('teamId', v_caller.team_id, 'teamName', v_caller.team_name)
     );
 
+  ELSIF p_action = 'start_live_after_reveal' THEN
+    IF v_state.phase <> 'reveal' OR v_state.timer_expires_at IS NULL OR now() < v_state.timer_expires_at THEN
+      RETURN to_jsonb(v_state);
+    END IF;
+    v_state := public._advance_reveal_if_expired(p_room_id, v_caller.id);
+
+  ELSIF p_action = 'skip_reveal' THEN
+    IF NOT v_is_host THEN RAISE EXCEPTION 'Unauthorized: host only'; END IF;
+    IF v_state.phase <> 'reveal' THEN
+      RETURN to_jsonb(v_state);
+    END IF;
+    UPDATE public.room_auction_state
+    SET
+      phase = 'live',
+      timer_expires_at = now() + make_interval(secs => COALESCE(v_state.timer_seconds, 20)),
+      paused_remaining_seconds = NULL,
+      version = v_state.version + 1,
+      updated_at = now()
+    WHERE room_id = p_room_id
+    RETURNING * INTO v_state;
+
   ELSIF p_action = 'auto_settle' THEN
     IF v_state.phase <> 'live' OR v_state.timer_expires_at IS NULL OR now() < v_state.timer_expires_at THEN
       RETURN to_jsonb(v_state);
@@ -2234,6 +2326,7 @@ $$;
 REVOKE ALL ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.get_room_preview(text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.join_playzone_room(text, text, text, uuid, text, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._advance_reveal_if_expired(uuid, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public._auto_settle_expired_lot(uuid, uuid) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.create_playzone_room(text, text, text, integer, boolean, text, jsonb, jsonb, jsonb, text) TO service_role;

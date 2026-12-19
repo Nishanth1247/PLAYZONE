@@ -25,12 +25,14 @@ import { Badge } from '../ui/Badge';
 import { useBattleArena } from '../../context/BattleArenaContext';
 import { calculateTournamentMVP, calculateBattleTournamentStats } from '../../services/battleEngine';
 import { BattleReplayViewer } from './BattleReplayViewer';
+import { BattlePodiumCeremony } from './BattlePodiumCeremony';
 import { toast } from 'sonner';
 
 export const BattleResultsScreen = ({ onReturnHome }) => {
   const { battleState, resetBattleTournament } = useBattleArena();
   const { tournamentName, teams, squadSize, completedMatches, leaderboard } = battleState;
 
+  const [showPodiumCeremony, setShowPodiumCeremony] = useState(true);
   const [activeTab, setActiveTab] = useState('standings'); // 'standings' | 'rosters' | 'history'
 
   const champion = leaderboard[0]?.team || teams[0];
@@ -213,6 +215,19 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
     { label: '🥉 3RD PLACE', border: 'border-[#39465A]', glow: 'text-[#AEB9CC] bg-[#222F43] border-[#39465A]' },
     { label: '4TH PLACE', border: 'border-[#39465A]', glow: 'text-[#AEB9CC] bg-[#222F43] border-[#39465A]' },
   ];
+
+  if (showPodiumCeremony) {
+    return (
+      <BattlePodiumCeremony
+        tournamentName={tournamentName}
+        leaderboard={leaderboard}
+        mvpData={mvpData}
+        playerPerformanceRows={playerPerformanceRows}
+        onViewDetails={() => setShowPodiumCeremony(false)}
+        onNewTournament={resetBattleTournament}
+      />
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-8">

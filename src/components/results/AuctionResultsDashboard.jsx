@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import confetti from 'canvas-confetti';
 import {
   Trophy,
   Crown,
@@ -48,6 +49,11 @@ export const AuctionResultsDashboard = ({
   const prefersReducedMotion = useReducedMotion();
   const [expandedTeamIds, setExpandedTeamIds] = useState(() => new Set(teams.map((t) => t.id)));
   const [showUnsold, setShowUnsold] = useState(false);
+
+  useEffect(() => {
+    if (prefersReducedMotion) return;
+    confetti({ particleCount: 90, spread: 75, origin: { y: 0.6 } });
+  }, [prefersReducedMotion]);
 
   const fmt = (val) => `${currency.symbol}${Number(val || 0).toFixed(2)} ${currency.unit}`.trim();
 

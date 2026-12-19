@@ -31,6 +31,8 @@ import {
 } from '../../services/roomService';
 import { getProgressiveIncrement, getProgressiveTierLabel } from '../../services/auctionEngine';
 import { AuctionResultsDashboard } from '../results/AuctionResultsDashboard';
+import { PlayerRevealCeremony } from '../auction/PlayerRevealCeremony';
+import { SoldBucketAnimation } from '../auction/SoldBucketAnimation';
 
 const ACTION_FEEDBACK = {
   bid: 'Bid placed!',
@@ -52,10 +54,14 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   const [onlineMemberIds, setOnlineMemberIds] = useState(new Set());
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [activeBucketSettlement, setActiveBucketSettlement] = useState(null);
+  const [isNewBidFlash, setIsNewBidFlash] = useState(false);
   const notifyPeersRef = useRef(() => {});
   const clockOffsetMsRef = useRef(0);
   const autoSettleVersionRef = useRef(null);
   const lastAnnouncedLotRef = useRef(null);
+  const lastAnimatedSettlementRef = useRef(null);
+  const prevBidCountRef = useRef(0);
   const refreshInFlightRef = useRef(false);
   const pendingRefreshRef = useRef(false);
 
@@ -164,20 +170,38 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     return () => clearInterval(fallbackId);
   }, [realtimeConnected, snapshot?.room?.id, refreshState]);
 
-  // Toast announcement when an auto-settlement occurs
+  // Trigger authoritative SOLD/UNSOLD bucket animation & toast once per unique settlement
   useEffect(() => {
     const settlement = snapshot?.auctionState?.last_settlement;
-    if (!settlement?.playerId || !settlement?.autoSettled) return;
-    const key = `${settlement.playerId}_${settlement.settledAt || ''}`;
-    if (lastAnnouncedLotRef.current === key) return;
-    lastAnnouncedLotRef.current = key;
+    if (!settlement?.playerId) return;
+    const key = `${settlement.playerId}_${settlement.settledAt || settlement.type}`;
+    if (lastAnimatedSettlementRef.current !== key) {
+      lastAnimatedSettlementRef.current = key;
+      setActiveBucketSettlement(settlement);
+    }
 
-    if (settlement.type === 'unsold') {
-      toast.info(`UNSOLD: ${settlement.playerName} received no bids.`);
-    } else {
-      toast.success(`SOLD: ${settlement.playerName} → ${settlement.teamName} (₹${Number(settlement.price).toFixed(2)} Cr)`);
+    if (settlement.autoSettled && lastAnnouncedLotRef.current !== key) {
+      lastAnnouncedLotRef.current = key;
+      if (settlement.type === 'unsold') {
+        toast.info(`UNSOLD: ${settlement.playerName} received no bids.`);
+      } else {
+        toast.success(`SOLD: ${settlement.playerName} → ${settlement.teamName} (₹${Number(settlement.price).toFixed(2)} Cr)`);
+      }
     }
   }, [snapshot?.auctionState?.last_settlement]);
+
+  // Flash "NEW BID" indicator when bid_count increases
+  useEffect(() => {
+    const count = Number(snapshot?.auctionState?.bid_count || 0);
+    if (count > prevBidCountRef.current) {
+      setIsNewBidFlash(true);
+      const t = setTimeout(() => setIsNewBidFlash(false), 1400);
+      prevBidCountRef.current = count;
+      return () => clearTimeout(t);
+    }
+    prevBidCountRef.current = count;
+    return undefined;
+  }, [snapshot?.auctionState?.bid_count, snapshot?.auctionState?.current_player_id]);
 
   // Live synced countdown display derived from server timer_expires_at + server clock offset
   // Triggers server-authoritative auto_settle when deadline expires (works even if host disconnects)
@@ -331,6 +355,10 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   return (
     <div className="min-h-screen bg-[#0B1220] text-[#F8FAFC]">
+      <SoldBucketAnimation
+        settlement={activeBucketSettlement}
+        onDone={() => setActiveBucketSettlement(null)}
+      />
       <div className="max-w-[1580px] mx-auto px-4 sm:px-6 py-5 space-y-5">
         {/* TOP HEADER & PROGRESS */}
         <div className="rounded-2xl border border-[#1E3258] bg-[#111C33] px-4 py-3.5 shadow-lg space-y-3">
@@ -470,6 +498,23 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
             maxSquadSize={maxSquadSize}
             onReturnHome={onExitRoom}
           />
+        ) : phase === 'reveal' ? (
+          <PlayerRevealCeremony
+            players={players.map((p) => ({
+              id: p.id,
+              name: p.name,
+              role: p.role,
+              category: p.category,
+              basePrice: Number(p.base_price || 0),
+              image: p.metadata?.image || p.metadata?.imageUrl || null,
+            }))}
+            revealStartedAt={auctionState?.reveal_started_at}
+            batchSeconds={auctionState?.reveal_batch_seconds || 30}
+            serverClockOffsetMs={clockOffsetMsRef.current}
+            isHost={isHost}
+            onRevealComplete={() => runAction('start_live_after_reveal', auctionState?.version)}
+            onSkipReveal={() => runAction('skip_reveal', auctionState?.version)}
+          />
         ) : (
           /* LIVE AUCTION 3-COLUMN RESPONSIVE GRID */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -560,9 +605,30 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                           ₹{Number(team.remaining_purse).toFixed(2)} Cr
                         </span>
                         <span className="text-[#94A3B8]">
-                          Squad: <strong className="text-[#F8FAFC]">{teamSquadCount}</strong>/{maxSquadSize}
+                          Bucket: <strong className="text-[#F8FAFC]">{teamSquadCount}</strong>/{maxSquadSize}
                         </span>
                       </div>
+
+                      {/* Team Collection Bucket Pills */}
+                      {teamSquadCount > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {players
+                            .filter((p) => p.status === 'sold' && p.sold_to_team_id === team.id)
+                            .map((sp) => (
+                              <span
+                                key={sp.id}
+                                className="px-2 py-0.5 rounded-md text-[10px] font-medium truncate max-w-[120px] border"
+                                style={{
+                                  backgroundColor: `${team.color}20`,
+                                  borderColor: `${team.color}66`,
+                                  color: '#F8FAFC',
+                                }}
+                              >
+                                {sp.name}
+                              </span>
+                            ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -689,9 +755,14 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                   </div>
 
                   {/* Current Bid & Highest Bidder */}
-                  <div className="rounded-2xl bg-gradient-to-b from-[#0B1220] to-[#172542]/70 border border-[#1E3258] p-5 text-center space-y-2.5">
-                    <div className="text-[11px] font-heading font-bold uppercase tracking-widest text-[#94A3B8]">
-                      {bidCount === 0 ? 'Opening Base Price' : 'Current Highest Bid'}
+                  <div className="rounded-2xl bg-gradient-to-b from-[#0B1220] to-[#172542]/70 border border-[#1E3258] p-5 text-center space-y-2.5 relative">
+                    <div className="flex items-center justify-center gap-2 text-[11px] font-heading font-bold uppercase tracking-widest text-[#94A3B8]">
+                      <span>{bidCount === 0 ? 'Opening Base Price' : 'Current Highest Bid'}</span>
+                      {isNewBidFlash && bidCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#22C55E]/20 border border-[#22C55E] text-[#22C55E] text-[10px] font-mono animate-pulse">
+                          NEW BID!
+                        </span>
+                      )}
                     </div>
                     <motion.div
                       key={`${currentPlayer.id}_${currentBid}`}

@@ -51,6 +51,7 @@ import { LotQueueDrawer } from './LotQueueDrawer';
 import { UndoConfirmModal } from './UndoConfirmModal';
 import { SpecialSettlementModal } from './SpecialSettlementModal';
 import { LiveAuctionCard } from './LiveAuctionCard';
+import { PlayerRevealCeremony } from './PlayerRevealCeremony';
 
 /**
  * BIDBATTLE 8.3 - Screen-Fit Three-Column Auction Arena
@@ -88,6 +89,11 @@ export const LiveAuction = () => {
     isMuted,
     setIsMuted,
   } = useAuction();
+
+  const [localRevealDone, setLocalRevealDone] = useState(() =>
+    Boolean(auction?.items?.some((i) => i.status !== 'pending'))
+  );
+  const [localRevealStart] = useState(() => new Date().toISOString());
 
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showQueueDrawer, setShowQueueDrawer] = useState(false);
@@ -160,6 +166,28 @@ export const LiveAuction = () => {
       currentItemIndex: auction.currentItemIndex || 0,
     });
   }, [auction?.teams, auction?.items, auction?.currentItemIndex]);
+
+  if (!localRevealDone && auction?.items?.length > 0) {
+    return (
+      <div className="max-w-6xl mx-auto px-4 py-8">
+        <PlayerRevealCeremony
+          players={auction.items.map((i) => ({
+            id: i.id,
+            name: i.name,
+            role: i.role,
+            category: i.category || i.movie,
+            basePrice: Number(i.basePrice || 1),
+            image: i.imageUrl || i.image || null,
+          }))}
+          revealStartedAt={localRevealStart}
+          batchSeconds={30}
+          isHost={true}
+          onRevealComplete={() => setLocalRevealDone(true)}
+          onSkipReveal={() => setLocalRevealDone(true)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-[calc(100vh-4.5rem)] flex flex-col justify-between p-2 sm:p-4 max-w-[1750px] mx-auto select-none space-y-2.5">
