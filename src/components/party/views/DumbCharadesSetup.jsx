@@ -25,6 +25,7 @@ import { parseDumbCharadesInput } from '../../../services/party/dumbCharadesPars
 import { DUMB_CHARADES_TAMIL, DUMB_CHARADES_MCU } from '../../../services/party/offlineDatabase';
 import { getSavedDumbCharadesState, clearDumbCharadesState, createDumbCharadesTournament } from '../../../services/party/dumbCharadesEngine';
 import { CopyContentPromptCard } from '../../common/CopyContentPromptCard';
+import { ImportTemplateHelper } from '../../common/ImportTemplateHelper';
 import { DUMB_CHARADES_CHATGPT_PROMPT } from '../../../services/chatGptPrompts';
 import { openGameRules } from '../../rules/GameRules';
 import { toast } from 'sonner';
@@ -575,6 +576,9 @@ export const DumbCharadesSetup = ({ onLaunchTournament, onBack }) => {
                 </Button>
               )}
             </div>
+
+            {/* Downloadable Sample Templates */}
+            <ImportTemplateHelper mode="charades" />
 
             {/* CREATE YOUR OWN PROMPT COLLECTION — Copy Content Prompt Card */}
             <CopyContentPromptCard

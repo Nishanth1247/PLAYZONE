@@ -17,7 +17,8 @@ import {
   Zap,
   Shield,
   FileSpreadsheet,
-  Tv
+  Tv,
+  Printer,
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
@@ -43,6 +44,74 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
   const tournamentStats = useMemo(() => {
     return calculateBattleTournamentStats(teams, completedMatches, battleState.usedPlayerIds || []);
   }, [teams, completedMatches, battleState.usedPlayerIds]);
+
+  const runnerUp = leaderboard[1]?.team || null;
+  const runnerUpStats = leaderboard[1] || null;
+  const winningMarginPts = runnerUpStats
+    ? Number(((championStats?.points || 0) - (runnerUpStats.points || 0)).toFixed(2))
+    : 0;
+
+  // Compute actual Player Performance Table from completedMatches
+  const playerPerformanceRows = useMemo(() => {
+    const map = new Map();
+    const recordAppearance = (player, teamId, teamName, teamColor, score, won) => {
+      if (!player) return;
+      const key = `${teamId}_${player.id || player.name}`;
+      const cur = map.get(key) || {
+        key,
+        name: player.name,
+        role: player.role || 'Fighter',
+        teamName,
+        teamColor,
+        matches: 0,
+        points: 0,
+        wins: 0,
+      };
+      cur.matches += 1;
+      cur.points = Number((cur.points + Number(score || 0)).toFixed(2));
+      if (won) cur.wins += 1;
+      map.set(key, cur);
+    };
+
+    completedMatches.forEach((m) => {
+      const aWon = !m.isDraw && m.winnerId === m.teamAId;
+      const bWon = !m.isDraw && m.winnerId === m.teamBId;
+      recordAppearance(m.teamAPlayer, m.teamAId, m.teamAName, m.teamAColor, m.teamAScore, aWon);
+      recordAppearance(m.teamBPlayer, m.teamBId, m.teamBName, m.teamBColor, m.teamBScore, bWon);
+    });
+
+    return Array.from(map.values())
+      .sort((a, b) => (b.wins !== a.wins ? b.wins - a.wins : b.points - a.points))
+      .map((row, idx) => ({ ...row, rank: idx + 1 }));
+  }, [completedMatches]);
+
+  const handleExportCSV = () => {
+    const esc = (v) => {
+      const s = String(v ?? '');
+      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [
+      ['Section', 'Rank', 'Team/Player', 'Matches', 'Wins', 'Draws', 'Losses', 'Points'].join(','),
+    ];
+    tournamentStats.forEach((e) => {
+      lines.push(
+        ['Team Leaderboard', e.rank, esc(e.team.name), e.matchesPlayed, e.wins, e.draws, e.losses, e.points].join(',')
+      );
+    });
+    playerPerformanceRows.forEach((p) => {
+      lines.push(
+        ['Player Performance', p.rank, esc(`${p.name} (${p.teamName})`), p.matches, p.wins, 0, p.matches - p.wins, p.points].join(',')
+      );
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${tournamentName.toLowerCase().replace(/[^a-z0-9]/g, '_')}_battle_results.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success('Downloaded Battle Tournament Results (CSV)!');
+  };
 
   // Calculate battle highlights
   let biggestWinMatch = null;
@@ -170,10 +239,11 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
 
         <p className="text-sm font-mono text-[#AEB9CC] font-bold">
           {championStats?.points} Points • {championStats?.won} Wins • {championStats?.played} Matches Played
+          {runnerUp ? ` • Runner-Up: ${runnerUp.name} (+${winningMarginPts} pts margin)` : ''}
         </p>
 
         {/* Action Controls */}
-        <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-3 print:hidden">
           <Button
             variant="champagne"
             size="md"
@@ -189,13 +259,33 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
           </Button>
 
           <Button
+            variant="primary"
+            size="md"
+            onClick={handleExportCSV}
+            className="font-heading text-xs flex items-center gap-2"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>DOWNLOAD CSV</span>
+          </Button>
+
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => window.print()}
+            className="font-heading text-xs flex items-center gap-2"
+          >
+            <Printer className="w-4 h-4" />
+            <span>PRINT</span>
+          </Button>
+
+          <Button
             variant="secondary"
             size="md"
             onClick={handleExportJSON}
             className="font-heading text-xs border border-[#39465A] text-[#F5F3EE] flex items-center gap-2 bg-[#2C394C]"
           >
             <Download className="w-4 h-4 text-[#F5F3EE]" />
-            <span>DOWNLOAD BATTLE REPORT (JSON)</span>
+            <span>JSON REPORT</span>
           </Button>
 
           <Button
@@ -207,6 +297,18 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
             <RotateCcw className="w-4 h-4" />
             <span>NEW BATTLE TOURNAMENT</span>
           </Button>
+
+          {onReturnHome && (
+            <Button
+              variant="outline"
+              size="md"
+              onClick={onReturnHome}
+              className="font-heading text-xs flex items-center gap-2"
+            >
+              <Home className="w-4 h-4" />
+              <span>RETURN HOME</span>
+            </Button>
+          )}
         </div>
       </motion.div>
 
@@ -381,6 +483,18 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
 
           <button
             type="button"
+            onClick={() => setActiveTab('players')}
+            className={`px-4 py-2 rounded-xl font-broadcast text-xs font-bold transition-all ${
+              activeTab === 'players'
+                ? 'bg-brand-orange text-black font-black shadow-glow-orange'
+                : 'text-battle-muted hover:text-white'
+            }`}
+          >
+            PLAYER PERFORMANCE ({playerPerformanceRows.length})
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('replay')}
             className={`px-4 py-2 rounded-xl font-broadcast text-xs font-bold transition-all ${
               activeTab === 'replay'
@@ -465,6 +579,46 @@ export const BattleResultsScreen = ({ onReturnHome }) => {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Tab: Player Performance Table */}
+        {activeTab === 'players' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-battle-border text-battle-muted font-broadcast text-[11px] uppercase">
+                  <th className="pb-3 px-2">Rank</th>
+                  <th className="pb-3 px-2">Player</th>
+                  <th className="pb-3 px-2">Team</th>
+                  <th className="pb-3 px-2 text-center">Matches</th>
+                  <th className="pb-3 px-2 text-center">Points</th>
+                  <th className="pb-3 px-2 text-right">Wins</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-battle-border/50 font-mono">
+                {playerPerformanceRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-battle-muted italic">
+                      No completed match appearances recorded.
+                    </td>
+                  </tr>
+                ) : (
+                  playerPerformanceRows.map((p) => (
+                    <tr key={p.key} className="hover:bg-battle-surface/40 transition-colors">
+                      <td className="py-3 px-2 font-bold text-battle-muted">#{p.rank}</td>
+                      <td className="py-3 px-2 font-sans font-bold text-white">{p.name}</td>
+                      <td className="py-3 px-2 font-sans font-semibold" style={{ color: p.teamColor }}>
+                        {p.teamName}
+                      </td>
+                      <td className="py-3 px-2 text-center text-battle-muted">{p.matches}</td>
+                      <td className="py-3 px-2 text-center text-[#06B6D4] font-bold">{p.points}</td>
+                      <td className="py-3 px-2 text-right text-[#22C55E] font-bold">{p.wins}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

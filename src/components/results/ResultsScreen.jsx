@@ -43,6 +43,7 @@ import { Badge } from '../ui/Badge';
 import { Card } from '../ui/Card';
 import { formatCurrency } from '../common/CurrencyDisplay';
 import { AuctionReplayViewer } from '../auction/AuctionReplayViewer';
+import { AuctionResultsDashboard } from './AuctionResultsDashboard';
 import { History } from 'lucide-react';
 
 export const ResultsScreen = () => {
@@ -845,6 +846,34 @@ export const ResultsScreen = () => {
           ))}
         </div>
       </div>
+
+      {/* 6. COMPLETE AUCTION ANALYTICS, HIGHEST BIDS & CSV/PRINT DASHBOARD */}
+      <AuctionResultsDashboard
+        title={name}
+        subtitle={`${category || 'Auction'} • Official Analytics & Export`}
+        teams={teams.map((t) => ({
+          id: t.id,
+          name: t.name,
+          color: t.color,
+          startingPurse: Number(t.startingPurse || 100),
+          remainingPurse: Number(t.remainingPurse ?? 100),
+        }))}
+        players={items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          role: i.role,
+          category: i.category || i.movie,
+          basePrice: Number(i.basePrice || 0),
+          rating: i.rating,
+          status: i.status,
+          soldToTeamId: i.soldTo,
+          soldPrice: Number(i.soldPrice || 0),
+          image: i.imageUrl || i.image || null,
+        }))}
+        maxSquadSize={maxSquadSize}
+        currency={currency}
+        onNewAuction={restartTournamentFresh}
+      />
 
     </div>
   );

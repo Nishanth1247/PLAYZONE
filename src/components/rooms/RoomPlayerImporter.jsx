@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Upload, FileText, AlertTriangle, CheckCircle2, Users, Eye, EyeOff } from 'lucide-react';
 import { parseBattleTournamentInput } from '../../services/battleImportService';
 import { useTheme } from '../../theme/ThemeProvider';
+import { ImportTemplateHelper } from '../common/ImportTemplateHelper';
 
 export const RoomPlayerImporter = ({
   gameType = 'auction',
@@ -16,6 +17,7 @@ export const RoomPlayerImporter = ({
   const [rawText, setRawText] = useState('');
   const [fileName, setFileName] = useState('');
   const [showList, setShowList] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
 
   const runParse = (content, name = '') => {
     const effectivePerTeam = gameType === 'battle' ? Number(playersPerTeam) || 3 : Math.max(1, Math.ceil(minPlayersRequired / Math.max(2, teamCount)));
@@ -28,8 +30,7 @@ export const RoomPlayerImporter = ({
     onImportParsed(parsed);
   };
 
-  const handleFileChange = (e) => {
-    const file = e.target.files?.[0];
+  const handleFile = (file) => {
     if (!file) return;
     setFileName(file.name);
     const reader = new FileReader();
@@ -39,6 +40,17 @@ export const RoomPlayerImporter = ({
       runParse(text, file.name);
     };
     reader.readAsText(file);
+  };
+
+  const handleFileChange = (e) => {
+    handleFile(e.target.files?.[0]);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    handleFile(e.dataTransfer?.files?.[0]);
   };
 
   const handleParseText = () => {
@@ -54,11 +66,17 @@ export const RoomPlayerImporter = ({
 
   return (
     <div className="space-y-4">
+      <ImportTemplateHelper mode="players" />
+
       <div
-        className="rounded-2xl border p-4 sm:p-5 space-y-4"
+        onDragEnter={(e) => { e.preventDefault(); setDragActive(true); }}
+        onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
+        onDragLeave={(e) => { e.preventDefault(); setDragActive(false); }}
+        onDrop={handleDrop}
+        className="rounded-2xl border p-4 sm:p-5 space-y-4 transition-colors"
         style={{
           backgroundColor: theme.colors.surface,
-          borderColor: theme.colors.border,
+          borderColor: dragActive ? '#06B6D4' : theme.colors.border,
         }}
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

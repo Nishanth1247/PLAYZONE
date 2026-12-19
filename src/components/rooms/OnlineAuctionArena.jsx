@@ -29,6 +29,7 @@ import {
   syncUrlRoomCode,
 } from '../../services/roomService';
 import { getProgressiveIncrement, getProgressiveTierLabel } from '../../services/auctionEngine';
+import { AuctionResultsDashboard } from '../results/AuctionResultsDashboard';
 
 const ACTION_FEEDBACK = {
   bid: 'Bid placed!',
@@ -388,63 +389,33 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
           </div>
         )}
 
-        {/* COMPLETED AUCTION SUMMARY */}
+        {/* COMPLETED AUCTION RESULTS DASHBOARD */}
         {phase === 'completed' || room.status === 'completed' ? (
-          <div className="space-y-6">
-            <div className="rounded-3xl border border-[#2563EB]/40 bg-gradient-to-br from-[#111C33] via-[#172542] to-[#111C33] p-6 sm:p-8 text-center space-y-2 shadow-xl">
-              <Trophy className="w-12 h-12 text-[#F59E0B] mx-auto" />
-              <h1 className="font-heading font-extrabold text-2xl sm:text-4xl text-[#F8FAFC]">
-                Auction Complete
-              </h1>
-              <p className="text-xs sm:text-sm text-[#94A3B8]">
-                <span className="text-[#22C55E] font-semibold">{soldPlayers.length} Sold</span> •{' '}
-                <span className="text-[#F59E0B] font-semibold">{unsoldPlayers.length} Unsold</span> • Player ratings are now revealed.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {teams.map((team) => {
-                const squad = soldPlayers.filter((p) => p.sold_to_team_id === team.id);
-                const spent = Number(team.starting_purse) - Number(team.remaining_purse);
-                return (
-                  <div
-                    key={team.id}
-                    className="rounded-2xl border bg-[#111C33] p-4 space-y-3 shadow-md"
-                    style={{ borderColor: team.color }}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: team.color }} />
-                        <h3 className="font-heading font-bold text-base text-[#F8FAFC]">{team.name}</h3>
-                      </div>
-                      <span className="font-mono text-xs px-2 py-0.5 rounded-md bg-[#172542] text-[#06B6D4]">
-                        {squad.length}/{maxSquadSize}
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-xs font-mono text-[#94A3B8]">
-                      <span>Spent: ₹{spent.toFixed(2)} Cr</span>
-                      <span className="text-[#22C55E]">Left: ₹{Number(team.remaining_purse).toFixed(2)} Cr</span>
-                    </div>
-                    <div className="space-y-1.5 pt-2 border-t border-[#1E3258]">
-                      {squad.length === 0 ? (
-                        <div className="text-xs text-[#94A3B8] italic">No players acquired</div>
-                      ) : (
-                        squad.map((p) => (
-                          <div key={p.id} className="flex items-center justify-between text-xs">
-                            <span className="truncate font-medium">{p.name}</span>
-                            <span className="font-mono text-[#06B6D4] shrink-0">
-                              ₹{Number(p.sold_price).toFixed(2)} Cr
-                              {p.rating != null ? ` • OVR ${p.rating}` : ''}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <AuctionResultsDashboard
+            title={`Room ${room.room_code} Auction`}
+            subtitle="Online Multiplayer Auction • Ratings Revealed"
+            teams={teams.map((t) => ({
+              id: t.id,
+              name: t.name,
+              color: t.color,
+              startingPurse: Number(t.starting_purse || 100),
+              remainingPurse: Number(t.remaining_purse ?? t.starting_purse ?? 100),
+            }))}
+            players={players.map((p) => ({
+              id: p.id,
+              name: p.name,
+              role: p.role,
+              category: p.category,
+              basePrice: Number(p.base_price || 0),
+              rating: p.rating,
+              status: p.status,
+              soldToTeamId: p.sold_to_team_id,
+              soldPrice: Number(p.sold_price || 0),
+              image: p.metadata?.image || p.metadata?.imageUrl || null,
+            }))}
+            maxSquadSize={maxSquadSize}
+            onReturnHome={onExitRoom}
+          />
         ) : (
           /* LIVE AUCTION 3-COLUMN RESPONSIVE GRID */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

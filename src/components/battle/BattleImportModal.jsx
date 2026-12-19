@@ -19,6 +19,7 @@ import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { validateBattleTournamentJSON } from '../../services/battleImportService';
 import { CreateWithChatGPTCard } from '../common/CreateWithChatGPTCard';
+import { ImportTemplateHelper } from '../common/ImportTemplateHelper';
 import { BATTLE_ARENA_CHATGPT_PROMPT } from '../../services/chatGptPrompts';
 import { ImportConfigForm } from '../custom/ImportConfigForm';
 import { extractImportTournamentDefaults } from '../../services/importConfigService';
@@ -259,6 +260,11 @@ export const BattleImportModal = ({
           </div>
         ) : (
           <>
+            {/* Section: Download Starter Templates */}
+            <div className="mb-5 relative z-10">
+              <ImportTemplateHelper mode="players" />
+            </div>
+
             {/* Section: CREATE YOUR OWN BATTLE TOURNAMENT — Create with ChatGPT */}
             <div className="mb-5 relative z-10">
               <CreateWithChatGPTCard
