@@ -86,6 +86,7 @@ export const LiveAuction = () => {
     unsoldPrompt,
     setActivePage,
     updateAuctionSettings,
+    setLotParticipantStatus,
     isMuted,
     setIsMuted,
   } = useAuction();
@@ -524,20 +525,34 @@ export const LiveAuction = () => {
                 const squadCount = auction.items.filter((i) => i.soldTo === team.id).length;
                 const targetSquad = rules.maxSquadSize || 8;
                 const isSquadFull = squadCount >= targetSquad;
+                const formatId = auction.auctionFormat || rules?.auctionFormat || 'cinema';
+                const isIpl = formatId === 'ipl_full' || formatId === 'ipl_quick';
+                const overseasCount = auction.items.filter((i) => i.soldTo === team.id && i.isOverseas).length;
+                const maxOverseas = rules?.maxOverseas ?? (formatId === 'ipl_full' ? 8 : 3);
+                const isOverseasFull = isIpl && Boolean(currentItem?.isOverseas) && overseasCount >= maxOverseas;
+                const lotStatus = auction.lotParticipantStatuses?.[team.id] || 'active';
+                const isOptedOut = lotStatus === 'withdrawn' || lotStatus === 'not_interested';
                 const canAfford = team.purse >= nextCalculatedBid;
-                const isDisabled = !isTimerRunning || (isLeading && rules.antiSelfBidding) || !canAfford || isSquadFull || isSubmittingBid;
+                const isDisabled = !isTimerRunning || (isLeading && rules.antiSelfBidding) || !canAfford || isSquadFull || isOverseasFull || isOptedOut || isSubmittingBid;
 
-                let actionLabel = !highestBidder
-                  ? `BID ${formatCurrency(nextCalculatedBid, currency)}`
-                  : `BID ${formatCurrency(nextCalculatedBid, currency)}`;
+                let actionLabel = `BID ${formatCurrency(nextCalculatedBid, currency)}`;
                 let subReason = '';
 
                 if (isLeading && rules.antiSelfBidding) {
                   actionLabel = '👑 LEADING';
                   subReason = 'Cannot outbid self';
+                } else if (lotStatus === 'withdrawn') {
+                  actionLabel = 'WITHDRAWN';
+                  subReason = 'Withdrawn from lot';
+                } else if (lotStatus === 'not_interested') {
+                  actionLabel = 'NOT INTERESTED';
+                  subReason = 'Opted out of lot';
                 } else if (isSquadFull) {
                   actionLabel = 'SQUAD FULL';
                   subReason = `Limit ${targetSquad} reached`;
+                } else if (isOverseasFull) {
+                  actionLabel = 'OVERSEAS FULL';
+                  subReason = `${overseasCount}/${maxOverseas} overseas slots filled`;
                 } else if (!canAfford) {
                   actionLabel = '⚠️ NO PURSE';
                   subReason = `Has ${formatCurrency(team.purse, currency)}`;
@@ -547,8 +562,8 @@ export const LiveAuction = () => {
                 }
 
                 return (
+                  <div key={team.id} className="flex flex-col gap-1">
                   <motion.button
-                    key={team.id}
                     type="button"
                     disabled={isDisabled}
                     whileHover={isDisabled ? undefined : { scale: 1.02 }}
@@ -600,6 +615,25 @@ export const LiveAuction = () => {
                       )}
                     </div>
                   </motion.button>
+                  {!isLeading && !isOptedOut && isTimerRunning && setLotParticipantStatus && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setLotParticipantStatus(team.id, 'withdrawn')}
+                        className="py-1 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 text-[10px] font-bold hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        Withdraw
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLotParticipantStatus(team.id, 'not_interested')}
+                        className="py-1 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[10px] font-bold hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        Not Interested
+                      </button>
+                    </div>
+                  )}
+                  </div>
                 );
               })}
             </div>

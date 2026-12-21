@@ -1,12 +1,14 @@
 import React, { useRef, useState } from 'react';
 import { Upload, FileText, AlertTriangle, CheckCircle2, Users, Eye, EyeOff } from 'lucide-react';
 import { parseBattleTournamentInput } from '../../services/battleImportService';
+import { isIplFormat, classifyIplPlayer } from '../../services/auctionFormatService';
 import { useTheme } from '../../theme/ThemeProvider';
 import { ImportTemplateHelper } from '../common/ImportTemplateHelper';
 import { ChatGPTImportGenerator } from '../common/ChatGPTImportGenerator';
 
 export const RoomPlayerImporter = ({
   gameType = 'auction',
+  auctionFormat = 'cinema',
   teamCount = 4,
   playersPerTeam = 3,
   minPlayersRequired = 4,
@@ -64,14 +66,19 @@ export const RoomPlayerImporter = ({
   const errors = importResult?.errors || [];
   const requiredCount = gameType === 'battle' ? Number(teamCount) * Number(playersPerTeam) : minPlayersRequired;
   const hasEnough = validItems.length >= requiredCount;
+  const isIpl = gameType === 'auction' && isIplFormat(auctionFormat);
+  const missingClassification = isIpl
+    ? validItems.filter((p) => !p.role || (!p.nationality && p.isOverseas === undefined) || !p.auctionSet)
+    : [];
+  const overseasCount = isIpl ? validItems.filter((p) => classifyIplPlayer(p).isOverseas).length : 0;
 
   return (
     <div className="space-y-4">
       <ChatGPTImportGenerator
-        defaultGameType={gameType === 'battle' ? 'battle' : 'auction'}
+        defaultGameType={gameType === 'battle' ? 'battle' : isIpl ? 'ipl' : 'cinema'}
         defaultCount={Math.max(12, requiredCount)}
       />
-      <ImportTemplateHelper mode="players" />
+      <ImportTemplateHelper mode="players" format={isIpl ? 'ipl' : 'cinema'} />
 
       <div
         onDragEnter={(e) => { e.preventDefault(); setDragActive(true); }}
@@ -218,6 +225,20 @@ export const RoomPlayerImporter = ({
                 Only {validItems.length} valid entries imported. You need at least {requiredCount} for {teamCount} teams
                 {gameType === 'battle' ? ` with ${playersPerTeam} players per team` : ''}.
               </span>
+            </div>
+          )}
+
+          {isIpl && validItems.length > 0 && (
+            <div className="p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[#94A3B8]">
+                🏏 IPL Pool: <strong className="text-[#F8FAFC]">{validItems.length - overseasCount} Indian</strong> •{' '}
+                <strong className="text-[#06B6D4]">{overseasCount} Overseas</strong>
+              </span>
+              {missingClassification.length > 0 && (
+                <span className="text-[#F59E0B] font-medium">
+                  ⚠ {missingClassification.length} player(s) had missing role/nationality/set and were auto-classified.
+                </span>
+              )}
             </div>
           )}
 

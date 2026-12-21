@@ -175,9 +175,11 @@ export function parseBattleTournamentInput(
       ? parsed.entries
       : Array.isArray(parsed.items)
         ? parsed.items
-        : Array.isArray(parsed)
-          ? parsed
-          : null;
+        : Array.isArray(parsed.players)
+          ? parsed.players
+          : Array.isArray(parsed)
+            ? parsed
+            : null;
 
     if (!entriesList || !Array.isArray(entriesList)) {
       errors.push({ field: 'entries', message: 'Missing "entries" array. A tournament must contain a list of entries/characters.' });
@@ -198,19 +200,40 @@ export function parseBattleTournamentInput(
         ['name', 'player', 'hero', 'fighter', 'character', 'rating', 'score', 'baseprice', 'price'].includes(c)
       );
 
-      let colMap = { name: 0, rating: -1, basePrice: -1, category: -1, movie: -1, actor: -1 };
+      let colMap = {
+        name: 0,
+        rating: -1,
+        basePrice: -1,
+        category: -1,
+        role: -1,
+        movie: -1,
+        universe: -1,
+        actor: -1,
+        nationality: -1,
+        isOverseas: -1,
+        isCapped: -1,
+        auctionSet: -1,
+        image: -1,
+      };
       if (hasHeader) {
         startIndex = 1;
         lowerFirst.forEach((h, idx) => {
           if (['name', 'player', 'hero', 'fighter', 'character'].includes(h)) colMap.name = idx;
           else if (['rating', 'score', 'combatrating', 'power'].includes(h)) colMap.rating = idx;
           else if (['baseprice', 'price', 'base_price', 'cost'].includes(h)) colMap.basePrice = idx;
-          else if (['category', 'role', 'type'].includes(h)) colMap.category = idx;
-          else if (['movie', 'film', 'universe'].includes(h)) colMap.movie = idx;
+          else if (['category', 'type'].includes(h)) colMap.category = idx;
+          else if (['role', 'position'].includes(h)) colMap.role = idx;
+          else if (['movie', 'film'].includes(h)) colMap.movie = idx;
+          else if (['universe', 'franchise', 'world'].includes(h)) colMap.universe = idx;
           else if (['actor', 'star'].includes(h)) colMap.actor = idx;
+          else if (['nationality', 'country', 'nation'].includes(h)) colMap.nationality = idx;
+          else if (['isoverseas', 'is_overseas', 'overseas', 'foreign'].includes(h)) colMap.isOverseas = idx;
+          else if (['iscapped', 'is_capped', 'capped'].includes(h)) colMap.isCapped = idx;
+          else if (['auctionset', 'auction_set', 'set'].includes(h)) colMap.auctionSet = idx;
+          else if (['image', 'imageurl', 'image_url', 'photo'].includes(h)) colMap.image = idx;
         });
       } else {
-        colMap = { name: 0, rating: 1, basePrice: 2, category: 3, movie: 4, actor: 5 };
+        colMap = { name: 0, rating: 1, basePrice: 2, category: 3, movie: 4, actor: 5, role: -1, universe: -1, nationality: -1, isOverseas: -1, isCapped: -1, auctionSet: -1, image: -1 };
       }
 
       for (let i = startIndex; i < lines.length; i++) {
@@ -221,9 +244,16 @@ export function parseBattleTournamentInput(
           name: row[colMap.name] || '',
           rating: colMap.rating !== -1 && row[colMap.rating] !== undefined ? row[colMap.rating] : 80,
           basePrice: colMap.basePrice !== -1 && row[colMap.basePrice] !== undefined ? row[colMap.basePrice] : 2.0,
-          category: colMap.category !== -1 && row[colMap.category] ? row[colMap.category] : 'Superstar Fighter',
+          category: colMap.category !== -1 && row[colMap.category] ? row[colMap.category] : (colMap.role !== -1 && row[colMap.role] ? row[colMap.role] : 'Superstar Fighter'),
+          role: colMap.role !== -1 && row[colMap.role] ? row[colMap.role] : '',
           movie: colMap.movie !== -1 && row[colMap.movie] ? row[colMap.movie] : '',
+          universe: colMap.universe !== -1 && row[colMap.universe] ? row[colMap.universe] : '',
           actor: colMap.actor !== -1 && row[colMap.actor] ? row[colMap.actor] : '',
+          nationality: colMap.nationality !== -1 && row[colMap.nationality] ? row[colMap.nationality] : '',
+          isOverseas: colMap.isOverseas !== -1 && row[colMap.isOverseas] !== undefined ? row[colMap.isOverseas] : undefined,
+          isCapped: colMap.isCapped !== -1 && row[colMap.isCapped] !== undefined ? row[colMap.isCapped] : undefined,
+          auctionSet: colMap.auctionSet !== -1 && row[colMap.auctionSet] ? row[colMap.auctionSet] : '',
+          image: colMap.image !== -1 && row[colMap.image] ? row[colMap.image] : '',
         };
         rawEntries.push(entry);
       }
@@ -313,13 +343,20 @@ export function parseBattleTournamentInput(
       id,
       name,
       movie: raw.movie || raw.film || raw.universe || '',
+      universe: raw.universe || raw.movie || raw.film || '',
       actor: raw.actor || raw.star || '',
       year: raw.year || '',
+      role: raw.role || raw.category || 'Player',
       category: raw.category || raw.role || 'Superstar Fighter',
+      nationality: raw.nationality || '',
+      isOverseas: raw.isOverseas ?? raw.is_overseas,
+      isCapped: raw.isCapped ?? raw.is_capped,
+      auctionSet: raw.auctionSet || raw.auction_set || '',
       basePrice,
       rating,
       description: raw.description || '',
       imageUrl: raw.imageUrl || raw.image || '',
+      image: raw.image || raw.imageUrl || '',
       metadata: raw.metadata || {},
       status: 'pending',
     });

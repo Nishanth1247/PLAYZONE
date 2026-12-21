@@ -153,6 +153,25 @@ export const validateBid = ({ auction, teamId, targetAmount }) => {
     };
   }
 
+  // 2b. IPL Overseas player limit (only for ipl_full / ipl_quick formats)
+  const auctionFormat = auction.auctionFormat || auction.rules?.auctionFormat || 'cinema';
+  const currentItem = auction.items?.[auction.currentItemIndex];
+  if ((auctionFormat === 'ipl_full' || auctionFormat === 'ipl_quick') && currentItem?.isOverseas) {
+    const maxOverseas = auction.rules?.maxOverseas !== undefined && auction.rules?.maxOverseas !== null
+      ? Number(auction.rules.maxOverseas)
+      : (auctionFormat === 'ipl_full' ? 8 : 3);
+    const currentOverseasCount = (auction.items || []).filter(
+      (i) => i.soldTo === teamId && Boolean(i.isOverseas)
+    ).length;
+    if (currentOverseasCount >= maxOverseas) {
+      return {
+        valid: false,
+        reason: `${team.name} reached maximum overseas limit (${currentOverseasCount}/${maxOverseas} overseas slots)`,
+        code: 'OVERSEAS_LIMIT',
+      };
+    }
+  }
+
   // 3. Amount sanity
   const numAmount = Number(targetAmount);
   if (isNaN(numAmount) || numAmount <= 0) {

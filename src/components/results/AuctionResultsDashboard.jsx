@@ -38,6 +38,9 @@ const escapeCsv = (val) => {
 export const AuctionResultsDashboard = ({
   title = 'Auction Results',
   subtitle = 'Official Completed Auction Summary',
+  auctionFormat = 'cinema',
+  minSquadSize = 1,
+  maxOverseas = null,
   teams = [],
   players = [],
   maxSquadSize = 8,
@@ -46,6 +49,7 @@ export const AuctionResultsDashboard = ({
   onNewAuction,
   extraActions = null,
 }) => {
+  const isIpl = auctionFormat === 'ipl_full' || auctionFormat === 'ipl_quick';
   const prefersReducedMotion = useReducedMotion();
   const [expandedTeamIds, setExpandedTeamIds] = useState(() => new Set(teams.map((t) => t.id)));
   const [showUnsold, setShowUnsold] = useState(false);
@@ -96,11 +100,19 @@ export const AuctionResultsDashboard = ({
           ? Number(team.remainingPurse)
           : Math.max(0, Number(team.startingPurse || 100) - totalSpent);
       const totalRating = squad.reduce((s, p) => s + (Number(p.rating) || 0), 0);
+      const overseasCount = squad.filter((p) => Boolean(p.isOverseas)).length;
+      const indianCount = squad.length - overseasCount;
+      const remainingSlots = Math.max(0, maxSquadSize - squad.length);
+      const meetsMinSquad = squad.length >= minSquadSize;
 
       return {
         ...team,
         squad,
         playersBought: squad.length,
+        indianCount,
+        overseasCount,
+        remainingSlots,
+        meetsMinSquad,
         totalSpent: Number(totalSpent.toFixed(2)),
         remainingPurse: Number(remainingPurse.toFixed(2)),
         totalRating: Number(totalRating.toFixed(2)),
@@ -406,6 +418,7 @@ export const AuctionResultsDashboard = ({
                   <th className="pb-2.5 pr-2">Rank</th>
                   <th className="pb-2.5 px-2">Team</th>
                   <th className="pb-2.5 px-2 text-right">Bought</th>
+                  {isIpl && <th className="pb-2.5 px-2 text-right">IND / OS</th>}
                   <th className="pb-2.5 px-2 text-right">Spent</th>
                   <th className="pb-2.5 px-2 text-right">Remaining</th>
                   <th className="pb-2.5 pl-2 text-right">{hasRatings ? 'Rating' : 'Cap'}</th>
@@ -421,9 +434,19 @@ export const AuctionResultsDashboard = ({
                       <div className="flex items-center gap-2">
                         <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: t.color }} />
                         <span className="font-semibold text-[#F8FAFC] truncate max-w-[130px]">{t.name}</span>
+                        {isIpl && !t.meetsMinSquad && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/20 text-[#F59E0B] text-[9px] font-bold">
+                            &lt;MIN {minSquadSize}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-2.5 px-2 text-right text-[#F8FAFC] font-bold">{t.playersBought}</td>
+                    {isIpl && (
+                      <td className="py-2.5 px-2 text-right text-[#94A3B8]">
+                        {t.indianCount} / <span className="text-[#06B6D4]">{t.overseasCount}{maxOverseas !== null ? `/${maxOverseas}` : ''}</span>
+                      </td>
+                    )}
                     <td className="py-2.5 px-2 text-right text-[#06B6D4]">{fmt(t.totalSpent)}</td>
                     <td className="py-2.5 px-2 text-right text-[#22C55E]">{fmt(t.remainingPurse)}</td>
                     <td className="py-2.5 pl-2 text-right font-bold text-[#F59E0B]">

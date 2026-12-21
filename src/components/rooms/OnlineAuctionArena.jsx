@@ -291,14 +291,22 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     );
   }
 
+  const auctionFormat = config?.auction_format || 'cinema';
+  const isIpl = auctionFormat === 'ipl_full' || auctionFormat === 'ipl_quick';
+  const minSquadSize = Number(config?.min_squad_size || 1);
   const maxSquadSize = Number(config?.max_squad_size || 8);
+  const maxOverseas = isIpl ? Number(config?.max_overseas ?? (auctionFormat === 'ipl_full' ? 8 : 3)) : null;
   const antiSelfBidding = config?.anti_self_bidding ?? true;
+  const allowPauseRequests = config?.allow_pause_requests ?? true;
   const phase = auctionState?.phase || 'completed';
   const lotStatuses = auctionState?.lot_participant_statuses || {};
   const myLotStatus = myTeam ? lotStatuses[myTeam.id] || 'active' : 'active';
 
   const mySoldCount = myTeam
     ? players.filter((p) => p.status === 'sold' && p.sold_to_team_id === myTeam.id).length
+    : 0;
+  const myOverseasCount = myTeam
+    ? players.filter((p) => p.status === 'sold' && p.sold_to_team_id === myTeam.id && p.is_overseas).length
     : 0;
 
   const currentBid = Number(auctionState?.current_bid || currentPlayer?.base_price || 0);
@@ -311,6 +319,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   const isHoldingHighestBid = Boolean(myTeam && highestBidderTeam && myTeam.id === highestBidderTeam.id);
   const isSquadFull = mySoldCount >= maxSquadSize;
+  const isOverseasFull = isIpl && Boolean(currentPlayer?.is_overseas) && maxOverseas !== null && myOverseasCount >= maxOverseas;
   const canAffordNext = myTeam ? Number(myTeam.remaining_purse) >= nextBid : false;
 
   const canBid =
@@ -320,6 +329,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     myLotStatus === 'active' &&
     !(antiSelfBidding && isHoldingHighestBid) &&
     !isSquadFull &&
+    !isOverseasFull &&
     canAffordNext &&
     !busy;
 
@@ -332,13 +342,14 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     !busy;
 
   let bidDisabledReason = '';
-  if (phase === 'paused') bidDisabledReason = 'Auction paused by host';
+  if (phase === 'paused') bidDisabledReason = `Auction paused${auctionState?.paused_by_name ? ` (${auctionState.paused_by_name})` : ' by host'}`;
   else if (phase === 'lot_settled') bidDisabledReason = 'Waiting for host to advance';
   else if (phase === 'live' && secondsLeft <= 0) bidDisabledReason = 'Timer expired — settling lot...';
   else if (myLotStatus === 'withdrawn') bidDisabledReason = 'You withdrew from this player';
   else if (myLotStatus === 'not_interested') bidDisabledReason = 'Marked Not Interested';
   else if (antiSelfBidding && isHoldingHighestBid) bidDisabledReason = 'You currently hold the highest bid';
   else if (isSquadFull) bidDisabledReason = `Squad full (${maxSquadSize}/${maxSquadSize})`;
+  else if (isOverseasFull) bidDisabledReason = `Overseas quota full (${myOverseasCount}/${maxOverseas})`;
   else if (!canAffordNext) bidDisabledReason = `Insufficient purse (need ₹${nextBid.toFixed(2)} Cr)`;
 
   const pendingPool = players.filter((p) => p.status === 'pending');
@@ -367,6 +378,17 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-[#2563EB] to-[#06B6D4] text-xs font-mono font-bold text-white shadow-sm">
                 <Gavel className="w-3.5 h-3.5" />
                 ROOM {room.room_code}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-heading font-bold uppercase border ${
+                  auctionFormat === 'ipl_full'
+                    ? 'bg-[#06B6D4]/15 border-[#06B6D4]/40 text-[#06B6D4]'
+                    : auctionFormat === 'ipl_quick'
+                    ? 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
+                    : 'bg-[#8B5CF6]/15 border-[#8B5CF6]/40 text-[#C4B5FD]'
+                }`}
+              >
+                {auctionFormat === 'ipl_full' ? '🏏 IPL Full' : auctionFormat === 'ipl_quick' ? '⚡ IPL Quick' : '🎬 Cinema'}
               </span>
 
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-medium text-[#22C55E]">
@@ -471,11 +493,53 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
           )}
         </AnimatePresence>
 
+        {/* PAUSE REQUEST APPROVAL BANNER */}
+        {auctionState?.pause_requested_by_member_id && phase === 'live' && (
+          <div className="rounded-2xl border border-[#F59E0B]/50 bg-[#F59E0B]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs sm:text-sm text-[#F8FAFC]">
+              <strong className="text-[#F59E0B]">⏸ Pause Requested</strong> by{' '}
+              <strong>{auctionState.pause_requested_by_name}</strong>
+              {auctionState.pause_requested_by_team ? ` (${auctionState.pause_requested_by_team})` : ''}.
+            </div>
+            {isHost ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runAction('approve_pause')}
+                  className="px-3 py-1.5 rounded-xl bg-[#22C55E] text-[#0B1220] text-xs font-heading font-bold cursor-pointer"
+                >
+                  Approve Pause
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runAction('reject_pause')}
+                  className="px-3 py-1.5 rounded-xl border border-[#EF4444]/50 bg-[#EF4444]/15 text-[#FCA5A5] text-xs font-heading font-bold cursor-pointer"
+                >
+                  Reject
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-mono text-[#F59E0B]">Waiting for host approval...</span>
+            )}
+          </div>
+        )}
+
         {/* COMPLETED AUCTION RESULTS DASHBOARD */}
         {phase === 'completed' || room.status === 'completed' ? (
           <AuctionResultsDashboard
             title={`Room ${room.room_code} Auction`}
-            subtitle="Online Multiplayer Auction • Ratings Revealed"
+            subtitle={
+              auctionFormat === 'ipl_full'
+                ? 'IPL Full Auction • Official Results & Squad Audit'
+                : auctionFormat === 'ipl_quick'
+                ? 'IPL Quick Auction • Official Results & Squad Audit'
+                : 'Cinema Auction • Official Results & Universe Breakdown'
+            }
+            auctionFormat={auctionFormat}
+            minSquadSize={minSquadSize}
+            maxOverseas={maxOverseas}
             teams={teams.map((t) => ({
               id: t.id,
               name: t.name,
@@ -488,6 +552,11 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
               name: p.name,
               role: p.role,
               category: p.category,
+              nationality: p.nationality,
+              isOverseas: Boolean(p.is_overseas),
+              isCapped: p.is_capped !== false,
+              auctionSet: p.auction_set || '',
+              universe: p.metadata?.universe || '',
               basePrice: Number(p.base_price || 0),
               rating: p.rating,
               status: p.status,
@@ -498,6 +567,38 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
             maxSquadSize={maxSquadSize}
             onReturnHome={onExitRoom}
           />
+        ) : phase === 'unsold_ready' ? (
+          <div className="rounded-3xl border border-[#F59E0B]/45 bg-[#111C33] p-8 text-center space-y-4 max-w-2xl mx-auto my-8">
+            <div className="text-xs font-mono uppercase tracking-widest text-[#F59E0B]">Main Pool Complete</div>
+            <h2 className="font-heading font-extrabold text-2xl text-[#F8FAFC]">
+              {unsoldPlayers.length} Unsold Player{unsoldPlayers.length === 1 ? '' : 's'} Ready for Accelerated Round
+            </h2>
+            <p className="text-sm text-[#94A3B8]">
+              {isHost
+                ? 'Start the Unsold Re-Auction Round to bring unsold lots back, or finish the auction now.'
+                : 'Waiting for the host to start the Unsold Round or finalize the auction.'}
+            </p>
+            {isHost && (
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runAction('start_unsold_round')}
+                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#06B6D4] text-white text-xs font-heading font-bold uppercase tracking-wider cursor-pointer"
+                >
+                  Start Unsold Round ({unsoldPlayers.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runAction('end_auction')}
+                  className="px-5 py-2.5 rounded-xl border border-[#1E3258] bg-[#172542] text-[#F8FAFC] text-xs font-heading font-bold uppercase tracking-wider cursor-pointer"
+                >
+                  Finish Auction Now
+                </button>
+              </div>
+            )}
+          </div>
         ) : phase === 'reveal' ? (
           <PlayerRevealCeremony
             players={players.map((p) => ({
@@ -533,9 +634,13 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
               <div className="space-y-2.5">
                 {teams.map((team) => {
                   const owner = members.find((m) => m.team_id === team.id);
-                  const teamSquadCount = players.filter(
+                  const teamSold = players.filter(
                     (p) => p.status === 'sold' && p.sold_to_team_id === team.id
-                  ).length;
+                  );
+                  const teamSquadCount = teamSold.length;
+                  const teamOverseasCount = teamSold.filter((p) => p.is_overseas).length;
+                  const teamIndianCount = teamSquadCount - teamOverseasCount;
+                  const isTeamSquadComplete = teamSquadCount >= maxSquadSize;
                   const isTopBidder = highestBidderTeam?.id === team.id;
                   const lotStatus = lotStatuses[team.id] || 'active';
                   const isOnline = owner && (owner.is_self || onlineMemberIds.has(owner.id));
@@ -600,13 +705,25 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                         </span>
                       </div>
 
-                      <div className="mt-2 pt-2 border-t border-[#1E3258] flex items-center justify-between text-xs font-mono">
+                      <div className="mt-2 pt-2 border-t border-[#1E3258] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
                         <span className="text-[#06B6D4] font-bold">
                           ₹{Number(team.remaining_purse).toFixed(2)} Cr
                         </span>
-                        <span className="text-[#94A3B8]">
-                          Bucket: <strong className="text-[#F8FAFC]">{teamSquadCount}</strong>/{maxSquadSize}
-                        </span>
+                        <div className="flex items-center gap-2 text-[#94A3B8]">
+                          {isIpl && maxOverseas !== null && (
+                            <span className="text-[10px]">
+                              🇮🇳 {teamIndianCount} • ✈ <strong className={teamOverseasCount >= maxOverseas ? 'text-[#F59E0B]' : 'text-[#F8FAFC]'}>{teamOverseasCount}/{maxOverseas}</strong>
+                            </span>
+                          )}
+                          <span>
+                            Squad: <strong className="text-[#F8FAFC]">{teamSquadCount}</strong>/{maxSquadSize}
+                          </span>
+                          {isTeamSquadComplete && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[9px] font-bold">
+                              COMPLETE
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* Team Collection Bucket Pills */}
@@ -720,6 +837,27 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
                           <span className="px-2.5 py-0.5 rounded-md bg-[#8B5CF6]/20 border border-[#8B5CF6]/40 text-[10px] font-mono font-semibold text-[#C4B5FD] uppercase">
                             {currentPlayer.role || currentPlayer.category || 'Player'}
                           </span>
+                          {isIpl && currentPlayer.auction_set && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#06B6D4]/15 border border-[#06B6D4]/40 text-[10px] font-mono font-semibold text-[#06B6D4]">
+                              {currentPlayer.auction_set}
+                            </span>
+                          )}
+                          {isIpl && (
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase border ${
+                                currentPlayer.is_overseas
+                                  ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#F59E0B]'
+                                  : 'bg-[#22C55E]/15 border-[#22C55E]/40 text-[#22C55E]'
+                              }`}
+                            >
+                              {currentPlayer.is_overseas ? `✈ Overseas (${currentPlayer.nationality || 'OS'})` : `🇮🇳 ${currentPlayer.nationality || 'India'}`}
+                            </span>
+                          )}
+                          {!isIpl && currentPlayer.metadata?.universe && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#2563EB]/20 border border-[#2563EB]/40 text-[10px] font-mono font-semibold text-[#93C5FD]">
+                              🎬 {currentPlayer.metadata.universe}
+                            </span>
+                          )}
                           <span className="text-[11px] font-mono text-[#94A3B8]">
                             Base: <strong className="text-[#F8FAFC]">₹{Number(currentPlayer.base_price).toFixed(2)} Cr</strong>
                           </span>
@@ -862,6 +1000,18 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
             {/* RIGHT: HOST CONTROLS, UP NEXT & REMAINING POOL */}
             <div className="lg:col-span-3 space-y-4">
+              {!isHost && allowPauseRequests && phase === 'live' && !auctionState?.pause_requested_by_member_id && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => runAction('request_pause')}
+                  className="w-full py-2.5 px-4 rounded-2xl border border-[#F59E0B]/45 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/20 text-[#F59E0B] text-xs font-heading font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 transition-colors"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>Request Pause (Host Approval)</span>
+                </button>
+              )}
+
               {isHost && (
                 <div className="rounded-3xl border border-[#8B5CF6]/45 bg-[#111C33] p-4 space-y-3 shadow-lg">
                   <div className="flex items-center justify-between">

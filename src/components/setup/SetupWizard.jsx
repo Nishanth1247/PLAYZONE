@@ -50,7 +50,9 @@ export const SetupWizard = () => {
   const [currentStep, setCurrentStep] = useState(1);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Step 1: Details
+  // Step 1: Details & Format
+  const [auctionFormat, setAuctionFormat] = useState('ipl_full');
+  const [maxOverseas, setMaxOverseas] = useState(8);
   const [auctionName, setAuctionName] = useState('Premier Auction 2026');
   const [category, setCategory] = useState('Cricket');
   const [currency, setCurrency] = useState(CURRENCIES[0]);
@@ -231,13 +233,16 @@ export const SetupWizard = () => {
     const setupPayload = {
       name: auctionName,
       category,
+      auctionFormat,
       currency,
       description,
       rules: {
+        auctionFormat,
         minIncrement: Number(minIncrement) || 0.20,
         customIncrements: [0.50, 1.00, 2.00, 5.00, 10.00],
         minSquadSize: squadSize,
         maxSquadSize: squadSize,
+        maxOverseas: auctionFormat === 'cinema' ? null : Number(maxOverseas),
         countdownDuration: Number(countdownDuration) || 20,
         soundEffects,
         autoNext,
@@ -366,9 +371,40 @@ export const SetupWizard = () => {
           <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-6">
             <div>
               <h2 className="text-2xl font-black font-title uppercase tracking-wide text-[#F5F0E5]">
-                Step 1: Tournament Identity
+                Step 1: Format & Tournament Identity
               </h2>
-              <p className="text-xs text-[#B6C5B5]">Define title, category, and currency.</p>
+              <p className="text-xs text-[#B6C5B5]">Select IPL Auction (Full/Quick) or Cinema Auction, then define title and currency.</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {[
+                { id: 'ipl_full', label: '🏏 IPL Full', sub: 'Max 25 squad • 8 overseas • 20s', squad: 25, os: 8, timer: 20, cat: 'IPL Cricket' },
+                { id: 'ipl_quick', label: '⚡ IPL Quick', sub: 'Max 8 squad • 3 overseas • 12s', squad: 8, os: 3, timer: 12, cat: 'IPL Cricket' },
+                { id: 'cinema', label: '🎬 Cinema', sub: 'Flexible squad • No overseas cap', squad: 8, os: 0, timer: 20, cat: 'Hero Cinema' },
+              ].map((fmt) => {
+                const active = auctionFormat === fmt.id;
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    onClick={() => {
+                      setAuctionFormat(fmt.id);
+                      setSquadSize(fmt.squad);
+                      setMaxOverseas(fmt.os);
+                      setCountdownDuration(fmt.timer);
+                      setCategory(fmt.cat);
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      active
+                        ? 'bg-[#102C27] border-[#C5A46D] text-[#F5F0E5]'
+                        : 'bg-[#102C27]/40 border-[#35574B] text-[#B6C5B5] hover:border-[#C5A46D]/50'
+                    }`}
+                  >
+                    <div className="font-heading font-bold text-sm">{fmt.label}</div>
+                    <div className="text-[11px] opacity-80 mt-0.5">{fmt.sub}</div>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">

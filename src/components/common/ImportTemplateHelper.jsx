@@ -1,31 +1,35 @@
 import React, { useState } from 'react';
-import { Download, Eye, EyeOff, FileCode, FileSpreadsheet, FileText, Info } from 'lucide-react';
+import { Eye, EyeOff, FileCode, FileSpreadsheet, FileText, Info } from 'lucide-react';
 import { toast } from 'sonner';
 
-const SAMPLE_PLAYERS = [
-  { name: 'Virat Kohli', role: 'Batsman', basePrice: 2.0, rating: 95 },
-  { name: 'Jasprit Bumrah', role: 'Bowler', basePrice: 2.0, rating: 94 },
-  { name: 'Rohit Sharma', role: 'Batsman', basePrice: 2.0, rating: 92 },
-  { name: 'Ravindra Jadeja', role: 'All-Rounder', basePrice: 1.5, rating: 90 },
-  { name: 'Rashid Khan', role: 'Bowler', basePrice: 2.0, rating: 93 },
-  { name: 'Hardik Pandya', role: 'All-Rounder', basePrice: 1.5, rating: 89 },
-  { name: 'Jos Buttler', role: 'Wicketkeeper', basePrice: 2.0, rating: 91 },
-  { name: 'Pat Cummins', role: 'Bowler', basePrice: 2.0, rating: 91 },
-  { name: 'Shubman Gill', role: 'Batsman', basePrice: 1.5, rating: 88 },
-  { name: 'Suryakumar Yadav', role: 'Batsman', basePrice: 1.5, rating: 90 },
-  { name: 'Trent Boult', role: 'Bowler', basePrice: 1.5, rating: 88 },
-  { name: 'KL Rahul', role: 'Wicketkeeper', basePrice: 1.5, rating: 87 },
+const SAMPLE_IPL_PLAYERS = [
+  { name: 'Virat Kohli', role: 'Batter', basePrice: 2.0, rating: 96, nationality: 'India', isOverseas: false, isCapped: true, auctionSet: 'Capped Indian Batters' },
+  { name: 'Rohit Sharma', role: 'Batter', basePrice: 2.0, rating: 94, nationality: 'India', isOverseas: false, isCapped: true, auctionSet: 'Capped Indian Batters' },
+  { name: 'Jos Buttler', role: 'Wicketkeeper', basePrice: 2.0, rating: 93, nationality: 'England', isOverseas: true, isCapped: true, auctionSet: 'Capped Overseas Wicketkeepers' },
+  { name: 'Glenn Maxwell', role: 'All-Rounder', basePrice: 2.0, rating: 90, nationality: 'Australia', isOverseas: true, isCapped: true, auctionSet: 'Capped Overseas All-Rounders' },
+  { name: 'Jasprit Bumrah', role: 'Bowler', basePrice: 2.0, rating: 97, nationality: 'India', isOverseas: false, isCapped: true, auctionSet: 'Capped Indian Bowlers' },
+  { name: 'Rashid Khan', role: 'Bowler', basePrice: 2.0, rating: 95, nationality: 'Afghanistan', isOverseas: true, isCapped: true, auctionSet: 'Capped Overseas Bowlers' },
+  { name: 'Hardik Pandya', role: 'All-Rounder', basePrice: 2.0, rating: 92, nationality: 'India', isOverseas: false, isCapped: true, auctionSet: 'Capped Indian All-Rounders' },
+  { name: 'Rishabh Pant', role: 'Wicketkeeper', basePrice: 2.0, rating: 93, nationality: 'India', isOverseas: false, isCapped: true, auctionSet: 'Capped Indian Wicketkeepers' },
+  { name: 'Travis Head', role: 'Batter', basePrice: 2.0, rating: 92, nationality: 'Australia', isOverseas: true, isCapped: true, auctionSet: 'Capped Overseas Batters' },
+  { name: 'Pat Cummins', role: 'Bowler', basePrice: 2.0, rating: 93, nationality: 'Australia', isOverseas: true, isCapped: true, auctionSet: 'Capped Overseas Bowlers' },
+  { name: 'Abhishek Sharma', role: 'All-Rounder', basePrice: 1.0, rating: 86, nationality: 'India', isOverseas: false, isCapped: false, auctionSet: 'Uncapped Indian Players' },
+  { name: 'Nitish Kumar Reddy', role: 'All-Rounder', basePrice: 1.0, rating: 85, nationality: 'India', isOverseas: false, isCapped: false, auctionSet: 'Uncapped Indian Players' },
 ];
 
-const SAMPLE_CHARADES = [
-  { title: '3 Idiots', category: 'Bollywood', difficulty: 'Easy' },
-  { title: 'Inception', category: 'Hollywood', difficulty: 'Medium' },
-  { title: 'Spider-Man', category: 'Superheroes', difficulty: 'Easy' },
-  { title: 'Moonwalk', category: 'Actions', difficulty: 'Easy' },
-  { title: 'Interstellar', category: 'Sci-Fi', difficulty: 'Hard' },
-  { title: 'Baahubali', category: 'Indian Cinema', difficulty: 'Easy' },
-  { title: 'Riding a Rollercoaster', category: 'Actions', difficulty: 'Medium' },
-  { title: 'The Dark Knight', category: 'Hollywood', difficulty: 'Medium' },
+const SAMPLE_CINEMA_PLAYERS = [
+  { name: 'Rolex', category: 'Villains / Antagonists', movie: 'Vikram', universe: 'LCU', basePrice: 2.5, rating: 96 },
+  { name: 'Vikram', category: 'Heroes / Main Characters', movie: 'Vikram', universe: 'LCU', basePrice: 2.5, rating: 95 },
+  { name: 'Iron Man', category: 'Heroes / Main Characters', movie: 'Avengers: Endgame', universe: 'MCU', basePrice: 3.0, rating: 98 },
+  { name: 'Thanos', category: 'Villains / Antagonists', movie: 'Avengers: Infinity War', universe: 'MCU', basePrice: 3.0, rating: 97 },
+  { name: 'Leo Das', category: 'Heroes / Main Characters', movie: 'Leo', universe: 'LCU', basePrice: 2.0, rating: 93 },
+  { name: 'Baahubali', category: 'Legendary Characters', movie: 'Baahubali 2', universe: 'Mahishmati', basePrice: 2.5, rating: 96 },
+  { name: 'Joker', category: 'Villains / Antagonists', movie: 'The Dark Knight', universe: 'DC', basePrice: 2.5, rating: 96 },
+  { name: 'Black Widow', category: 'Female Characters', movie: 'The Avengers', universe: 'MCU', basePrice: 1.5, rating: 89 },
+  { name: 'Vadivelu Nesamani', category: 'Comic Characters', movie: 'Friends', universe: 'Tamil Cinema', basePrice: 1.5, rating: 91 },
+  { name: 'Dilli', category: 'Heroes / Main Characters', movie: 'Kaithi', universe: 'LCU', basePrice: 2.0, rating: 94 },
+  { name: 'Spider-Man', category: 'Heroes / Main Characters', movie: 'No Way Home', universe: 'MCU', basePrice: 2.0, rating: 92 },
+  { name: 'Loki', category: 'Supporting Characters', movie: 'Thor: Ragnarok', universe: 'MCU', basePrice: 1.5, rating: 90 },
 ];
 
 const triggerDownload = (filename, content, mimeType) => {
@@ -41,22 +45,31 @@ const triggerDownload = (filename, content, mimeType) => {
   toast.success(`Downloaded ${filename}`);
 };
 
-export const ImportTemplateHelper = ({ mode = 'players' }) => {
+export const ImportTemplateHelper = ({ mode = 'ipl' }) => {
   const [showExample, setShowExample] = useState(false);
 
-  const isCharades = mode === 'charades';
+  const isCinema = mode === 'cinema';
+  const list = isCinema ? SAMPLE_CINEMA_PLAYERS : SAMPLE_IPL_PLAYERS;
 
-  const sampleJson = isCharades
-    ? JSON.stringify({ name: 'Sample Dumb Charades Pack', prompts: SAMPLE_CHARADES }, null, 2)
-    : JSON.stringify({ name: 'Sample PLAYZONE Roster', players: SAMPLE_PLAYERS }, null, 2);
+  const sampleJson = isCinema
+    ? JSON.stringify({ name: 'Sample Cinema Auction Roster', entries: list }, null, 2)
+    : JSON.stringify({ name: 'Sample IPL Auction Roster', entries: list }, null, 2);
 
-  const sampleCsv = isCharades
-    ? ['title,category,difficulty', ...SAMPLE_CHARADES.map((p) => `${p.title},${p.category},${p.difficulty}`)].join('\n')
-    : ['name,role,basePrice,rating', ...SAMPLE_PLAYERS.map((p) => `${p.name},${p.role},${p.basePrice},${p.rating}`)].join('\n');
+  const sampleCsv = isCinema
+    ? [
+        'name,category,movie,universe,basePrice,rating',
+        ...list.map((p) => `${p.name},${p.category},${p.movie},${p.universe},${p.basePrice},${p.rating}`),
+      ].join('\n')
+    : [
+        'name,role,basePrice,rating,nationality,isOverseas,isCapped,auctionSet',
+        ...list.map(
+          (p) => `${p.name},${p.role},${p.basePrice},${p.rating},${p.nationality},${p.isOverseas},${p.isCapped},${p.auctionSet}`
+        ),
+      ].join('\n');
 
-  const sampleTxt = isCharades
-    ? SAMPLE_CHARADES.map((p) => p.title).join('\n')
-    : SAMPLE_PLAYERS.map((p) => `${p.name}, ${p.rating}, ${p.basePrice}, ${p.role}`).join('\n');
+  const sampleTxt = isCinema
+    ? list.map((p) => `${p.name}, ${p.rating}, ${p.basePrice}, ${p.category}, ${p.movie}`).join('\n')
+    : list.map((p) => `${p.name}, ${p.rating}, ${p.basePrice}, ${p.role}`).join('\n');
 
   return (
     <div className="rounded-2xl border border-[#1E3258] bg-[#0B1220] p-4 space-y-3">
@@ -68,7 +81,7 @@ export const ImportTemplateHelper = ({ mode = 'players' }) => {
               Don&apos;t have an import file? Create one using our template.
             </div>
             <div className="text-[11px] text-[#94A3B8]">
-              Download a starter file matching the exact {isCharades ? 'Dumb Charades' : 'PLAYZONE'} parser schema.
+              Download a starter file matching the exact {isCinema ? 'Cinema Auction' : 'IPL Auction'} schema.
             </div>
           </div>
         </div>
@@ -88,7 +101,7 @@ export const ImportTemplateHelper = ({ mode = 'players' }) => {
           type="button"
           onClick={() =>
             triggerDownload(
-              isCharades ? 'playzone_charades_template.json' : 'playzone_players_template.json',
+              isCinema ? 'playzone_cinema_template.json' : 'playzone_ipl_template.json',
               sampleJson,
               'application/json'
             )
@@ -103,7 +116,7 @@ export const ImportTemplateHelper = ({ mode = 'players' }) => {
           type="button"
           onClick={() =>
             triggerDownload(
-              isCharades ? 'playzone_charades_template.csv' : 'playzone_players_template.csv',
+              isCinema ? 'playzone_cinema_template.csv' : 'playzone_ipl_template.csv',
               sampleCsv,
               'text/csv'
             )
@@ -118,7 +131,7 @@ export const ImportTemplateHelper = ({ mode = 'players' }) => {
           type="button"
           onClick={() =>
             triggerDownload(
-              isCharades ? 'playzone_charades_template.txt' : 'playzone_players_template.txt',
+              isCinema ? 'playzone_cinema_template.txt' : 'playzone_ipl_template.txt',
               sampleTxt,
               'text/plain'
             )
@@ -135,27 +148,30 @@ export const ImportTemplateHelper = ({ mode = 'players' }) => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-[#94A3B8]">
             <div className="p-2.5 rounded-xl bg-[#111C33] border border-[#1E3258]">
               <strong className="text-[#F8FAFC] block mb-1">Required &amp; Optional Fields</strong>
-              {isCharades ? (
+              {isCinema ? (
                 <span>
-                  Required: <code className="text-[#06B6D4]">title</code> (or prompt text). Optional:{' '}
-                  <code className="text-[#06B6D4]">category</code>, <code className="text-[#06B6D4]">difficulty</code> (Easy/Medium/Hard).
+                  Required: <code className="text-[#06B6D4]">name</code>. Optional:{' '}
+                  <code className="text-[#06B6D4]">category</code>, <code className="text-[#06B6D4]">movie</code>,{' '}
+                  <code className="text-[#06B6D4]">universe</code>, <code className="text-[#06B6D4]">basePrice</code>,{' '}
+                  <code className="text-[#06B6D4]">rating</code>, <code className="text-[#06B6D4]">image</code>.
                 </span>
               ) : (
                 <span>
-                  Required: <code className="text-[#06B6D4]">name</code>. Optional:{' '}
-                  <code className="text-[#06B6D4]">role</code>, <code className="text-[#06B6D4]">basePrice</code> (&gt; 0),{' '}
-                  <code className="text-[#06B6D4]">rating</code> (0–1000).
+                  Required: <code className="text-[#06B6D4]">name</code>, <code className="text-[#06B6D4]">role</code>,{' '}
+                  <code className="text-[#06B6D4]">nationality</code> / <code className="text-[#06B6D4]">isOverseas</code>. Optional:{' '}
+                  <code className="text-[#06B6D4]">isCapped</code>, <code className="text-[#06B6D4]">auctionSet</code>,{' '}
+                  <code className="text-[#06B6D4]">basePrice</code>, <code className="text-[#06B6D4]">rating</code>, <code className="text-[#06B6D4]">image</code>.
                 </span>
               )}
             </div>
             <div className="p-2.5 rounded-xl bg-[#111C33] border border-[#1E3258]">
               <strong className="text-[#F8FAFC] block mb-1">Supported Formats</strong>
-              <span>JSON (.json), CSV (.csv), and plain-text lines (.txt). Duplicate or invalid rows are flagged before import.</span>
+              <span>JSON (.json), CSV (.csv), and plain-text lines (.txt). Invalid or missing classifications are flagged before starting.</span>
             </div>
           </div>
 
           <pre className="p-3 rounded-xl bg-[#080F1E] border border-[#1E3258] text-[11px] font-mono text-[#06B6D4] overflow-x-auto max-h-40">
-            {sampleTxt.split('\n').slice(0, 4).join('\n')}
+            {sampleCsv.split('\n').slice(0, 5).join('\n')}
           </pre>
         </div>
       )}

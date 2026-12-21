@@ -7,6 +7,7 @@ import { franchiseService } from '../services/franchiseService';
 import { tournamentHubService } from '../services/tournamentHubService';
 import { calculateTeamRankings } from '../services/scoringEngine';
 import { validateBid, toPaise, fromPaise, DEFAULT_INCREMENTS, calculateNextBid, AUCTION_MODES } from '../services/auctionEngine';
+import { isIplFormat, orderPlayersByAuctionSets } from '../services/auctionFormatService';
 
 const AuctionContext = createContext(null);
 
@@ -146,12 +147,17 @@ export const AuctionProvider = ({ children }) => {
 
   // 1. Start New Auction from Setup Wizard or Preset
   const createNewAuction = (setupData) => {
+    const selectedFormat = setupData.auctionFormat || setupData.rules?.auctionFormat || 'cinema';
     const mappedItems = (setupData.items || []).map((item, idx) => ({
       ...item,
       id: item.id || `hero_${idx + 1}`,
       name: item.name,
-      role: item.role || 'Hero',
+      role: item.role || (isIplFormat(selectedFormat) ? 'Batter' : 'Hero'),
       category: item.category || setupData.category || 'Standard',
+      nationality: item.nationality || (isIplFormat(selectedFormat) ? (item.isOverseas ? 'Overseas' : 'India') : ''),
+      isOverseas: Boolean(item.isOverseas),
+      isCapped: item.isCapped !== false,
+      auctionSet: item.auctionSet || '',
       basePrice: Number(item.basePrice) || 1.0,
       rating: Number(item.rating) || 90,
       imdbRating: item.imdbRating !== undefined ? Number(item.imdbRating) : null,
@@ -164,8 +170,10 @@ export const AuctionProvider = ({ children }) => {
       bidHistory: [],
     }));
 
-    // Fresh Fisher-Yates shuffle for new tournament
-    const randomizedItems = shuffleArray(mappedItems);
+    // For IPL formats, preserve auction set ordering while optionally shuffling within each set
+    const randomizedItems = isIplFormat(selectedFormat)
+      ? orderPlayersByAuctionSets(mappedItems, { shuffleWithinSet: setupData.rules?.shufflePlayers !== false })
+      : shuffleArray(mappedItems);
 
     // Active franchises default fallback
     const defaultFranchises = franchiseService.getActiveFranchises();
@@ -198,24 +206,34 @@ export const AuctionProvider = ({ children }) => {
     const newAuction = {
       id: `auction_${Date.now()}`,
       name: setupData.name || 'Hero Auction Showdown',
-      category: setupData.category || 'Hero Cinema',
+      category: setupData.category || (isIplFormat(selectedFormat) ? 'IPL Cricket' : 'Hero Cinema'),
+      auctionFormat: selectedFormat,
       scoreLabel: scoreMetric,
       mode: selectedModeId,
       description: setupData.description || '',
       currency: setupData.currency || { symbol: '₹', name: 'INR', unit: 'Cr', factor: 1 },
       rules: {
+        auctionFormat: selectedFormat,
         minIncrement: Number(setupData.rules?.minIncrement) || 0.50,
         customIncrements: setupData.rules?.customIncrements || [0.50, 1.00, 2.00, 5.00, 10.00],
         minSquadSize: Number(setupData.rules?.minSquadSize) || 4,
         maxSquadSize: finalMaxSquad,
+        maxOverseas: isIplFormat(selectedFormat)
+          ? Number(setupData.rules?.maxOverseas ?? (selectedFormat === 'ipl_full' ? 8 : 3))
+          : null,
         countdownDuration: finalCountdown,
+        revealDuration: Number(setupData.rules?.revealDuration) || (selectedFormat === 'ipl_quick' ? 15 : 30),
         soundEffects: setupData.rules?.soundEffects !== false,
         autoNext: Boolean(setupData.rules?.autoNext),
         antiSelfBidding: setupData.rules?.antiSelfBidding !== false,
         allowReAuction: setupData.rules?.allowReAuction !== false,
+        unsoldRoundEnabled: Boolean(setupData.rules?.unsoldRoundEnabled),
+        allowPauseRequests: setupData.rules?.allowPauseRequests !== false,
         randomEvents: Boolean(setupData.rules?.randomEvents),
         hideRatingsDuringAuction: Boolean(setupData.rules?.hideRatingsDuringAuction),
       },
+      lotParticipantStatuses: {},
+      pauseRequest: null,
       teams: configuredTeams,
       items: randomizedItems,
       currentItemIndex: 0,
@@ -1263,6 +1281,8 @@ export const AuctionProvider = ({ children }) => {
       currentBid: initialBid,
       highestBidder: null,
       bidHistory: [],
+      lotParticipantStatuses: {},
+      pauseRequest: null,
       timer: prev.rules.countdownDuration || 20,
       isTimerRunning: true,
       status: 'in_progress',
@@ -1429,6 +1449,84 @@ export const AuctionProvider = ({ children }) => {
     setAuction((prev) => ({ ...prev }));
   };
 
+  // 12b. Local Multiplayer Withdraw / Not Interested with Case A & Case B immediate settlement
+  const setLotParticipantStatus = (teamId, nextStatus) => {
+    const curAuction = auctionRef.current;
+    if (!curAuction || curAuction.status !== 'in_progress') return { success: false, reason: 'Auction not live' };
+    const currentItem = curAuction.items?.[curAuction.currentItemIndex];
+    if (!currentItem || currentItem.status !== 'pending') return { success: false, reason: 'Lot already settled' };
+    if (curAuction.highestBidder === teamId) {
+      return { success: false, reason: 'Highest bidder cannot withdraw or opt out' };
+    }
+
+    const updatedStatuses = {
+      ...(curAuction.lotParticipantStatuses || {}),
+      [teamId]: nextStatus,
+    };
+    const remainingActive = (curAuction.teams || []).filter(
+      (t) => (updatedStatuses[t.id] || 'active') === 'active'
+    );
+
+    const updatedAuction = {
+      ...curAuction,
+      lotParticipantStatuses: updatedStatuses,
+    };
+    setAuction(updatedAuction);
+    auctionRef.current = updatedAuction;
+
+    // Case A: Zero bids and all teams opted out -> immediate UNSOLD
+    if (!curAuction.highestBidder && remainingActive.length === 0) {
+      setTimeout(() => {
+        if (settleCurrentLotRef.current) {
+          settleCurrentLotRef.current({ forceUnsold: true, reason: 'all_not_interested' });
+        }
+      }, 30);
+    // Case B: At least one bid and only 1 active bidder remains -> immediate SOLD
+    } else if (curAuction.highestBidder && remainingActive.length <= 1) {
+      setTimeout(() => {
+        if (settleCurrentLotRef.current) {
+          settleCurrentLotRef.current({ forceSold: true, reason: 'single_bidder_remaining' });
+        }
+      }, 30);
+    }
+
+    return { success: true };
+  };
+
+  // 12c. Pause Request / Approval workflow (mirrors online host-controlled pause)
+  const requestPause = (requesterName = 'Participant', teamName = '') => {
+    if (!auction || auction.status !== 'in_progress' || !auction.isTimerRunning) return;
+    if (auction.rules?.allowPauseRequests === false) {
+      toast.error('Pause requests are disabled for this auction');
+      return;
+    }
+    setAuction((prev) => ({
+      ...prev,
+      pauseRequest: {
+        requestedByName: requesterName,
+        teamName,
+        requestedAt: new Date().toISOString(),
+      },
+    }));
+    toast.info(`${requesterName} requested a pause — host approval required.`);
+  };
+
+  const approvePause = () => {
+    setAuction((prev) => {
+      if (!prev || prev.status !== 'in_progress') return prev;
+      return {
+        ...prev,
+        isTimerRunning: false,
+        pauseRequest: null,
+        pausedByName: prev.pauseRequest?.requestedByName || 'Host',
+      };
+    });
+  };
+
+  const rejectPause = () => {
+    setAuction((prev) => (prev ? { ...prev, pauseRequest: null } : prev));
+  };
+
   // 13. Finish Auction & Go to Results
   const finishAuction = () => {
     if (!auction) return;
@@ -1505,6 +1603,10 @@ export const AuctionProvider = ({ children }) => {
         finishAuction,
         resetAuction,
         updateAuctionSettings,
+        setLotParticipantStatus,
+        requestPause,
+        approvePause,
+        rejectPause,
       }}
     >
       {children}

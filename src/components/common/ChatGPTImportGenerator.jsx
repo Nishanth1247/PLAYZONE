@@ -85,13 +85,49 @@ Validation Rules:
   }
 
   const isBattle = gameType === 'battle';
-  const modeLabel = isBattle ? 'Battle Arena Tournament' : 'Auction Arena Player Roster';
+  const isCinema = gameType === 'cinema';
+  const modeLabel = isBattle
+    ? 'Battle Arena Tournament'
+    : isCinema
+    ? 'Cinema Auction Character Roster'
+    : 'IPL Cricket Auction Player Roster';
 
   if (format === 'JSON') {
+    const sampleEntry = isCinema
+      ? `{
+      "id": "entry-001",
+      "name": "Character Name",
+      "category": "Heroes / Main Characters",
+      "movie": "Movie Title",
+      "universe": "${safeCat}",
+      "basePrice": 2.0,
+      "rating": 92,
+      "image": ""
+    }`
+      : `{
+      "id": "entry-001",
+      "name": "Player Name",
+      "role": "Batter",
+      "category": "Batter",
+      "nationality": "India",
+      "isOverseas": false,
+      "isCapped": true,
+      "auctionSet": "Capped Indian Batters",
+      "basePrice": 2.0,
+      "rating": 92,
+      "image": ""
+    }`;
+
+    const validationNotes = isCinema
+      ? `- Required fields per entry: "id" (unique string), "name" (non-empty unique string).
+- Optional fields: "category" (e.g. Heroes / Main Characters, Villains / Antagonists, Supporting Characters, Female Characters, Comic Characters, Legendary Characters), "movie" (string), "universe" (string), "basePrice" (> 0), "rating" (0-100), "image" (URL or "").`
+      : `- Required fields per entry: "id" (unique string), "name" (non-empty unique string), "role" (Batter | Bowler | All-Rounder | Wicketkeeper), "nationality" (string), "isOverseas" (boolean: false for India, true otherwise).
+- Optional fields: "isCapped" (boolean), "auctionSet" (e.g. Capped Indian Batters, Capped Overseas Bowlers, Uncapped Indian Players), "basePrice" (> 0), "rating" (0-100), "image" (URL or "").`;
+
     return `Generate a complete ${modeLabel} JSON file for PLAYZONE.
 
 Requirements:
-- Total entries: exactly ${safeCount} unique players/characters (complete dataset, NOT a sample).
+- Total entries: exactly ${safeCount} unique ${isCinema ? 'characters' : 'players'} (complete dataset, NOT a sample).
 - Theme/Category: ${safeCat}
 - Language/Region focus: ${safeLang}
 
@@ -108,46 +144,42 @@ Exact JSON Schema (must match PLAYZONE parser):
       "defaultPurse": 100,
       "defaultBasePrice": 2,
       "countdownSeconds": 20,
-      "maxSquadSize": 8
+      "maxSquadSize": ${isCinema ? 8 : 25}
     }
   },
   "entries": [
-    {
-      "id": "entry-001",
-      "name": "Player Name",
-      "rating": 92,
-      "basePrice": 2.0,
-      "category": "All-Rounder",
-      "movie": "${safeCat}",
-      "actor": "Optional Sub-label"
-    }
+    ${sampleEntry}
   ]
 }
 
 Field & Validation Rules:
-- Required fields per entry: "id" (unique string), "name" (non-empty unique string).
-- Optional fields: "rating" (number 0-100), "basePrice" (positive number > 0, e.g. 1.0 to 5.0), "category" (string role/position), "movie" (string team/universe), "actor" (string).
+${validationNotes}
 - Zero duplicate "id" or "name" values.
 - Output ONLY valid raw JSON that can be saved directly as a .json file.
 - Do NOT include Markdown code fences (\`\`\`), explanations, or extra text.`;
   }
 
   if (format === 'CSV') {
+    const csvHeader = isCinema
+      ? `name,category,movie,universe,basePrice,rating
+Rolex,Villains / Antagonists,Vikram,${safeCat},2.5,96
+Vikram,Heroes / Main Characters,Vikram,${safeCat},2.5,95`
+      : `name,role,basePrice,rating,nationality,isOverseas,isCapped,auctionSet
+Virat Kohli,Batter,2.0,96,India,false,true,Capped Indian Batters
+Rashid Khan,Bowler,2.0,95,Afghanistan,true,true,Capped Overseas Bowlers`;
+
     return `Generate a complete ${modeLabel} CSV file for PLAYZONE.
 
 Requirements:
-- Total rows: exactly ${safeCount} unique players/characters (complete dataset, NOT a sample).
+- Total rows: exactly ${safeCount} unique rows (complete dataset, NOT a sample).
 - Theme/Category: ${safeCat}
 - Language/Region focus: ${safeLang}
 
 Exact CSV Header & Example Rows (must match PLAYZONE parser):
-name,rating,basePrice,category,movie,actor
-Virat Kohli,95,2.0,Batsman,${safeCat},India
-Jasprit Bumrah,94,2.0,Bowler,${safeCat},India
+${csvHeader}
 
-Field & Validation Rules:
+Validation Rules:
 - Required column: "name" (non-empty unique string).
-- Optional columns: "rating" (number 0-100), "basePrice" (positive number > 0), "category" (role), "movie" (franchise/universe), "actor" (sub-label).
 - Zero duplicate names.
 - Output ONLY raw CSV content that can be saved directly as a .csv file.
 - Do NOT include Markdown code fences (\`\`\`), explanations, or extra text.`;
@@ -172,12 +204,12 @@ Validation Rules:
 - Do NOT include Markdown code fences (\`\`\`), explanations, or extra text.`;
 }
 
-export const ChatGPTImportGenerator = ({ defaultGameType = 'auction', defaultCount = 16 }) => {
-  const [gameType, setGameType] = useState(defaultGameType);
+export const ChatGPTImportGenerator = ({ defaultGameType = 'ipl', defaultCount = 16 }) => {
+  const [gameType, setGameType] = useState(defaultGameType === 'auction' ? 'ipl' : defaultGameType);
   const [format, setFormat] = useState('JSON');
   const [count, setCount] = useState(defaultCount);
   const [category, setCategory] = useState(
-    defaultGameType === 'charades' ? 'Bollywood & Hollywood Hits' : 'Cricket Superstars'
+    defaultGameType === 'cinema' ? 'Tamil Cinema & MCU' : 'IPL Cricket Superstars'
   );
   const [language, setLanguage] = useState('English');
   const [difficulty, setDifficulty] = useState('Mixed');
@@ -257,7 +289,8 @@ export const ChatGPTImportGenerator = ({ defaultGameType = 'auction', defaultCou
             onChange={(e) => setGameType(e.target.value)}
             className="w-full rounded-xl border border-[#1E3258] bg-[#172541] px-2.5 py-2 text-xs text-[#F8FAFC]"
           >
-            <option value="auction">Auction Players</option>
+            <option value="ipl">IPL Auction Players</option>
+            <option value="cinema">Cinema Auction Characters</option>
             <option value="battle">Battle Arena</option>
           </select>
         </div>
