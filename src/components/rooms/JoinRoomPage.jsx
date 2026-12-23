@@ -298,16 +298,20 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                   </div>
 
                   {!useCustomTeam ? (
-                    availableTeams.length > 0 ? (
+                    (preview.teams || []).length > 0 ? (
                       <div className="grid sm:grid-cols-2 gap-2.5">
-                        {availableTeams.map((team) => {
-                          const isSelected = selectedTeamId === team.id;
+                        {(preview.teams || []).map((team) => {
+                          const isFull = Boolean(team.isClaimed);
+                          const isSelected = !isFull && selectedTeamId === team.id;
                           return (
                             <button
                               key={team.id}
                               type="button"
-                              onClick={() => setSelectedTeamId(team.id)}
-                              className="p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer"
+                              disabled={isFull}
+                              onClick={() => !isFull && setSelectedTeamId(team.id)}
+                              className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-all ${
+                                isFull ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'
+                              }`}
                               style={{
                                 backgroundColor: isSelected ? `${team.color}20` : theme.colors.surface,
                                 borderColor: isSelected ? team.color : theme.colors.border,
@@ -318,11 +322,30 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                                   className="w-3.5 h-3.5 rounded-full shrink-0"
                                   style={{ backgroundColor: team.color }}
                                 />
-                                <span className="font-heading font-bold text-xs truncate" style={{ color: theme.colors.text }}>
-                                  {team.name}
-                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-heading font-bold text-xs truncate" style={{ color: theme.colors.text }}>
+                                    {team.name}
+                                  </div>
+                                  <div className="text-[10px] truncate" style={{ color: isFull ? '#F59E0B' : '#22C55E' }}>
+                                    {isFull
+                                      ? `Full • ${team.claimedBy || 'Claimed'}`
+                                      : team.pendingCount > 0
+                                      ? `Open • ${team.pendingCount} pending`
+                                      : 'Available slot'}
+                                  </div>
+                                </div>
                               </div>
-                              {isSelected && <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: team.color }} />}
+                              {isFull ? (
+                                <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-300 text-[10px] font-mono font-bold uppercase shrink-0">
+                                  Full
+                                </span>
+                              ) : isSelected ? (
+                                <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: team.color }} />
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-mono font-bold uppercase shrink-0">
+                                  Open
+                                </span>
+                              )}
                             </button>
                           );
                         })}

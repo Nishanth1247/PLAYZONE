@@ -40,6 +40,8 @@ export const AuctionResultsDashboard = ({
   subtitle = 'Official Completed Auction Summary',
   auctionFormat = 'cinema',
   minSquadSize = 1,
+  minRatedPlayers = 0,
+  winnerMethod = 'total_points',
   maxOverseas = null,
   teams = [],
   players = [],
@@ -99,29 +101,64 @@ export const AuctionResultsDashboard = ({
         team.remainingPurse !== undefined && team.remainingPurse !== null
           ? Number(team.remainingPurse)
           : Math.max(0, Number(team.startingPurse || 100) - totalSpent);
-      const totalRating = squad.reduce((s, p) => s + (Number(p.rating) || 0), 0);
+      const ratedSquad = squad.filter(
+        (p) => p.rating !== null && p.rating !== undefined && !Number.isNaN(Number(p.rating))
+      );
+      const totalRating = ratedSquad.reduce((s, p) => s + Number(p.rating), 0);
+      const averageRating = ratedSquad.length > 0 ? totalRating / ratedSquad.length : 0;
       const overseasCount = squad.filter((p) => Boolean(p.isOverseas)).length;
       const indianCount = squad.length - overseasCount;
       const remainingSlots = Math.max(0, maxSquadSize - squad.length);
       const meetsMinSquad = squad.length >= minSquadSize;
+      const meetsMinRated = minRatedPlayers <= 0 || ratedSquad.length >= minRatedPlayers;
+      const isEligible = meetsMinSquad && meetsMinRated;
+      const ineligibleReasons = [];
+      if (!meetsMinSquad) {
+        ineligibleReasons.push(`Purchased ${squad.length}/${minSquadSize} minimum required players`);
+      }
+      if (!meetsMinRated) {
+        ineligibleReasons.push(`Only ${ratedSquad.length}/${minRatedPlayers} players have recorded points`);
+      }
 
       return {
         ...team,
         squad,
         playersBought: squad.length,
+        ratedCount: ratedSquad.length,
         indianCount,
         overseasCount,
         remainingSlots,
         meetsMinSquad,
+        meetsMinRated,
+        isEligible,
+        ineligibleReason: ineligibleReasons.join(' • '),
         totalSpent: Number(totalSpent.toFixed(2)),
         remainingPurse: Number(remainingPurse.toFixed(2)),
         totalRating: Number(totalRating.toFixed(2)),
+        averageRating: Number(averageRating.toFixed(2)),
       };
     });
 
     rows.sort((a, b) => {
-      if (hasRatings && b.totalRating !== a.totalRating) {
-        return b.totalRating - a.totalRating;
+      if (a.isEligible !== b.isEligible) {
+        return a.isEligible ? -1 : 1;
+      }
+      if (hasRatings) {
+        if (winnerMethod === 'average_points') {
+          if (Math.abs(b.averageRating - a.averageRating) > 0.0001) {
+            return b.averageRating - a.averageRating;
+          }
+          if (Math.abs(b.totalRating - a.totalRating) > 0.0001) {
+            return b.totalRating - a.totalRating;
+          }
+        } else {
+          if (Math.abs(b.totalRating - a.totalRating) > 0.0001) {
+            return b.totalRating - a.totalRating;
+          }
+          if (Math.abs(b.averageRating - a.averageRating) > 0.0001) {
+            return b.averageRating - a.averageRating;
+          }
+        }
       }
       if (b.playersBought !== a.playersBought) {
         return b.playersBought - a.playersBought;
@@ -130,9 +167,24 @@ export const AuctionResultsDashboard = ({
     });
 
     return rows.map((row, idx) => ({ ...row, rank: idx + 1 }));
-  }, [teams, soldPlayers, hasRatings]);
+  }, [teams, soldPlayers, hasRatings, winnerMethod, minSquadSize, minRatedPlayers, maxSquadSize]);
 
-  const winningTeam = teamRows[0] || null;
+  const eligibleRows = teamRows.filter((r) => r.isEligible);
+  const topEligible = eligibleRows[0] || null;
+  const tiedWinners = useMemo(() => {
+    if (!topEligible) return [];
+    return eligibleRows.filter((r) => {
+      if (hasRatings) {
+        return (
+          Math.abs(r.totalRating - topEligible.totalRating) < 0.0001 &&
+          Math.abs(r.averageRating - topEligible.averageRating) < 0.0001
+        );
+      }
+      return r.playersBought === topEligible.playersBought;
+    });
+  }, [eligibleRows, topEligible, hasRatings]);
+  const isDraw = tiedWinners.length > 1;
+  const winningTeam = !isDraw ? topEligible : null;
 
   const toggleTeam = (teamId) => {
     setExpandedTeamIds((prev) => {
@@ -305,19 +357,38 @@ export const AuctionResultsDashboard = ({
           <div className="rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3.5 col-span-2">
             <div className="text-[11px] font-mono uppercase text-[#F59E0B] flex items-center gap-1.5">
               <Crown className="w-3.5 h-3.5" />
-              <span>{hasRatings ? 'Top Ranked Team (By Total Rating)' : 'Leading Team (By Squad Acquired)'}</span>
+              <span>
+                {isDraw
+                  ? 'Championship Draw (Tied)'
+                  : hasRatings
+                  ? winnerMethod === 'average_points'
+                    ? 'Winner (Average Points)'
+                    : 'Winner (Total Points)'
+                  : 'Leading Team (By Squad Acquired)'}
+              </span>
             </div>
-            <div className="font-heading font-extrabold text-base sm:text-lg text-[#F8FAFC] mt-0.5 flex items-center gap-2">
-              {winningTeam ? (
+            <div className="font-heading font-extrabold text-base sm:text-lg text-[#F8FAFC] mt-0.5 flex flex-wrap items-center gap-2">
+              {isDraw ? (
+                <>
+                  <span>{tiedWinners.map((w) => w.name).join(' & ')}</span>
+                  <span className="text-xs font-mono text-[#06B6D4]">
+                    {hasRatings
+                      ? `Tied at ${topEligible.totalRating} total • ${topEligible.averageRating} avg`
+                      : `${topEligible.playersBought} players`}
+                  </span>
+                </>
+              ) : winningTeam ? (
                 <>
                   <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: winningTeam.color }} />
                   <span>{winningTeam.name}</span>
                   <span className="text-xs font-mono text-[#06B6D4]">
-                    {hasRatings ? `${winningTeam.totalRating} pts` : `${winningTeam.playersBought} players`}
+                    {hasRatings
+                      ? `${winningTeam.totalRating} total • ${winningTeam.averageRating} avg`
+                      : `${winningTeam.playersBought} players`}
                   </span>
                 </>
               ) : (
-                '—'
+                <span className="text-[#F59E0B] text-sm">No Eligible Winner (Min {minSquadSize} players required)</span>
               )}
             </div>
           </div>
@@ -421,25 +492,36 @@ export const AuctionResultsDashboard = ({
                   {isIpl && <th className="pb-2.5 px-2 text-right">IND / OS</th>}
                   <th className="pb-2.5 px-2 text-right">Spent</th>
                   <th className="pb-2.5 px-2 text-right">Remaining</th>
-                  <th className="pb-2.5 pl-2 text-right">{hasRatings ? 'Rating' : 'Cap'}</th>
+                  {hasRatings && <th className="pb-2.5 px-2 text-right">Total</th>}
+                  {hasRatings && <th className="pb-2.5 pl-2 text-right">Avg</th>}
+                  {!hasRatings && <th className="pb-2.5 pl-2 text-right">Cap</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1E3258]/60 font-mono">
                 {teamRows.map((t) => (
-                  <tr key={t.id} className={t.rank === 1 ? 'bg-[#2563EB]/10' : 'hover:bg-[#172541]/60'}>
+                  <tr
+                    key={t.id}
+                    className={!t.isEligible ? 'opacity-65 bg-[#EF4444]/5' : t.rank === 1 ? 'bg-[#2563EB]/10' : 'hover:bg-[#172541]/60'}
+                  >
                     <td className="py-2.5 pr-2 font-bold text-[#94A3B8]">
-                      #{t.rank}
+                      {t.isEligible ? `#${t.rank}` : '—'}
                     </td>
                     <td className="py-2.5 px-2 font-sans">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: t.color }} />
                         <span className="font-semibold text-[#F8FAFC] truncate max-w-[130px]">{t.name}</span>
-                        {isIpl && !t.meetsMinSquad && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/20 text-[#F59E0B] text-[9px] font-bold">
-                            &lt;MIN {minSquadSize}
+                        {!t.isEligible && (
+                          <span
+                            title={t.ineligibleReason}
+                            className="px-1.5 py-0.5 rounded bg-[#EF4444]/20 text-[#FCA5A5] text-[9px] font-bold uppercase"
+                          >
+                            Not Eligible
                           </span>
                         )}
                       </div>
+                      {!t.isEligible && t.ineligibleReason && (
+                        <div className="text-[10px] text-[#FCA5A5] mt-0.5">{t.ineligibleReason}</div>
+                      )}
                     </td>
                     <td className="py-2.5 px-2 text-right text-[#F8FAFC] font-bold">{t.playersBought}</td>
                     {isIpl && (
@@ -449,9 +531,9 @@ export const AuctionResultsDashboard = ({
                     )}
                     <td className="py-2.5 px-2 text-right text-[#06B6D4]">{fmt(t.totalSpent)}</td>
                     <td className="py-2.5 px-2 text-right text-[#22C55E]">{fmt(t.remainingPurse)}</td>
-                    <td className="py-2.5 pl-2 text-right font-bold text-[#F59E0B]">
-                      {hasRatings ? t.totalRating : `${t.playersBought}/${maxSquadSize}`}
-                    </td>
+                    {hasRatings && <td className="py-2.5 px-2 text-right font-bold text-[#F59E0B]">{t.totalRating}</td>}
+                    {hasRatings && <td className="py-2.5 pl-2 text-right font-bold text-[#C4B5FD]">{t.averageRating}</td>}
+                    {!hasRatings && <td className="py-2.5 pl-2 text-right font-bold text-[#F59E0B]">{t.playersBought}/{maxSquadSize}</td>}
                   </tr>
                 ))}
               </tbody>

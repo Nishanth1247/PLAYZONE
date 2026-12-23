@@ -69,8 +69,20 @@
   body {
     background-color: var(--theme-bg, #080F1E);
     color: var(--theme-text, #F8FAFC);
-    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-heading, .font-display, .font-title {
+    font-family: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 
   /* Custom subtle scrollbar */

@@ -175,6 +175,8 @@ CREATE TABLE IF NOT EXISTS public.room_game_config (
   anti_self_bidding boolean NOT NULL DEFAULT true,
   unsold_round_enabled boolean NOT NULL DEFAULT false,
   allow_pause_requests boolean NOT NULL DEFAULT true,
+  winner_method text NOT NULL DEFAULT 'total_points' CHECK (winner_method IN ('total_points', 'average_points')),
+  min_rated_players integer NOT NULL DEFAULT 0 CHECK (min_rated_players >= 0 AND min_rated_players <= 50),
   enabled_sets jsonb NOT NULL DEFAULT '[]'::jsonb,
   settings jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -186,6 +188,8 @@ ALTER TABLE public.room_game_config
   ADD COLUMN IF NOT EXISTS reveal_duration integer NOT NULL DEFAULT 30,
   ADD COLUMN IF NOT EXISTS unsold_round_enabled boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS allow_pause_requests boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS winner_method text NOT NULL DEFAULT 'total_points',
+  ADD COLUMN IF NOT EXISTS min_rated_players integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS enabled_sets jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS public.room_players (
@@ -653,6 +657,8 @@ DECLARE
   v_reveal_duration integer := 30;
   v_unsold_round boolean := true;
   v_allow_pause_requests boolean := true;
+  v_winner_method text := 'total_points';
+  v_min_rated_players integer := 0;
   v_enabled_sets jsonb := '[]'::jsonb;
   v_is_overseas boolean := false;
   v_is_capped boolean := true;
@@ -802,6 +808,16 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid boolean value for allowPauseRequests');
   END IF;
 
+  v_winner_method := COALESCE(NULLIF(trim(p_config->>'winnerMethod'), ''), 'total_points');
+  IF v_winner_method NOT IN ('total_points', 'average_points') THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Winner determination method must be total_points or average_points');
+  END IF;
+
+  SELECT ok, val INTO v_parse_ok, v_min_rated_players FROM public._safe_jsonb_int(p_config, 'minRatedPlayers', 0);
+  IF NOT v_parse_ok OR v_min_rated_players < 0 OR v_min_rated_players > v_max_squad THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Minimum players with recorded points must be between 0 and maxSquadSize');
+  END IF;
+
   IF jsonb_typeof(p_config->'enabledSets') = 'array' THEN
     v_enabled_sets := p_config->'enabledSets';
   END IF;
@@ -901,7 +917,7 @@ BEGIN
     room_id, game_type, auction_format, starting_purse, min_squad_size, max_squad_size,
     max_overseas, players_per_team, match_lineup_size, timer_duration, reveal_duration,
     shuffle_players, anti_self_bidding, unsold_round_enabled, allow_pause_requests,
-    enabled_sets, settings
+    winner_method, min_rated_players, enabled_sets, settings
   ) VALUES (
     v_room_id,
     p_game_type,
@@ -918,6 +934,8 @@ BEGIN
     v_anti_self_bidding,
     v_unsold_round,
     v_allow_pause_requests,
+    v_winner_method,
+    v_min_rated_players,
     v_enabled_sets,
     COALESCE(p_config, '{}'::jsonb)
   );
@@ -1043,6 +1061,15 @@ BEGIN
       'isClaimed', EXISTS (
         SELECT 1 FROM public.room_members m
         WHERE m.room_id = v_room.id AND m.team_id = t.id AND m.admission_status = 'approved'
+      ),
+      'claimedBy', (
+        SELECT m.display_name FROM public.room_members m
+        WHERE m.room_id = v_room.id AND m.team_id = t.id AND m.admission_status = 'approved'
+        LIMIT 1
+      ),
+      'pendingCount', (
+        SELECT count(*) FROM public.room_members m
+        WHERE m.room_id = v_room.id AND m.team_id = t.id AND m.admission_status = 'pending'
       )
     )
     ORDER BY t.team_index ASC

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { AuctionProvider, useAuction } from './context/AuctionContext';
 import { BattleArenaProvider, useBattleArena } from './context/BattleArenaContext';
@@ -44,7 +44,14 @@ const MainContent = ({
   const { activePage, setActivePage, launchHubTournament, createNewAuction } = useAuction();
   const { launchBattleHubTournament, initializeBattleTournament } = useBattleArena();
 
-  const handleLaunchRoomGame = (snapshot) => {
+  const handleExitRoom = useCallback(() => {
+    setActiveRoomCode('');
+    saveActiveRoomCode(null);
+    syncUrlRoomCode(null);
+    setPlatformMode('home');
+  }, [setActiveRoomCode, setPlatformMode]);
+
+  const handleLaunchRoomGame = useCallback((snapshot) => {
     if (!snapshot?.room) return;
     const { room, teams, config, players } = snapshot;
 
@@ -92,7 +99,7 @@ const MainContent = ({
       });
       setPlatformMode('battle');
     }
-  };
+  }, [initializeBattleTournament, setActiveRoomCode, setPlatformMode]);
 
   const prefersReducedMotion = useReducedMotion();
 
@@ -164,24 +171,14 @@ const MainContent = ({
           <RoomLobby
             roomCode={activeRoomCode}
             onLaunchGame={handleLaunchRoomGame}
-            onExitLobby={() => {
-              setActiveRoomCode('');
-              saveActiveRoomCode(null);
-              syncUrlRoomCode(null);
-              setPlatformMode('home');
-            }}
+            onExitLobby={handleExitRoom}
           />
         </div>
       ) : platformMode === 'online-auction' && activeRoomCode ? (
         <div key={`online_auction_${activeRoomCode}`} className="transition-opacity duration-300">
           <OnlineAuctionArena
             roomCode={activeRoomCode}
-            onExitRoom={() => {
-              setActiveRoomCode('');
-              saveActiveRoomCode(null);
-              syncUrlRoomCode(null);
-              setPlatformMode('home');
-            }}
+            onExitRoom={handleExitRoom}
           />
         </div>
       ) : platformMode === 'statistics' ? (

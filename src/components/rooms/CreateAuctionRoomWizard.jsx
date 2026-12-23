@@ -88,6 +88,8 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
   const [antiSelfBidding, setAntiSelfBidding] = useState(true);
   const [unsoldRoundEnabled, setUnsoldRoundEnabled] = useState(true);
   const [allowPauseRequests, setAllowPauseRequests] = useState(true);
+  const [winnerMethod, setWinnerMethod] = useState('total_points');
+  const [minRatedPlayers, setMinRatedPlayers] = useState(0);
 
   const handleSelectFormat = (fmtId) => {
     const preset = AUCTION_FORMAT_PRESETS[fmtId] || AUCTION_FORMAT_PRESETS.ipl_full;
@@ -106,47 +108,26 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
     const clamped = Math.max(2, Math.min(12, Number(count) || 2));
     setTeamCount(clamped);
     setTeams((prev) => {
-      const next = [...prev];
-      while (next.length < clamped) {
-        const idx = next.length;
+      const next = [];
+      for (let idx = 0; idx < clamped; idx++) {
         next.push({
-          name: `Franchise ${idx + 1}`,
-          color: DEFAULT_TEAM_COLORS[idx % DEFAULT_TEAM_COLORS.length],
+          name: `Team ${idx + 1}`,
+          color: prev[idx]?.color || DEFAULT_TEAM_COLORS[idx % DEFAULT_TEAM_COLORS.length],
         });
       }
-      return next.slice(0, clamped);
+      return next;
     });
   };
 
-  // Keep slot 0 synced with hostTeamName when transitioning from Step 1 -> Step 2
   const goToStep = (targetStep) => {
     if (step === 1 && targetStep > 1) {
       if (!hostDisplayName.trim()) {
         toast.error('Please enter your host display name.');
         return;
       }
-      if (!hostTeamName.trim()) {
-        toast.error('Please enter your franchise/team name.');
-        return;
-      }
-      setTeams((prev) => {
-        const copy = [...prev];
-        copy[0] = { ...copy[0], name: hostTeamName.trim() };
-        return copy;
-      });
     }
 
     if (step === 2 && targetStep > 2) {
-      const names = teams.map((t) => t.name.trim()).filter(Boolean);
-      if (names.length !== teams.length) {
-        toast.error('Every franchise must have a name.');
-        return;
-      }
-      const uniqueNames = new Set(names.map((n) => n.toLowerCase()));
-      if (uniqueNames.size !== names.length) {
-        toast.error('Franchise names must be unique within the room.');
-        return;
-      }
       if (Number(startingPurse) <= 0) {
         toast.error('Starting purse must be greater than 0.');
         return;
@@ -164,6 +145,10 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
     if (step === 4 && targetStep > 4) {
       if (Number(maxSquadSize) < Number(minSquadSize)) {
         toast.error('Maximum squad size cannot be smaller than minimum squad size.');
+        return;
+      }
+      if (Number(minRatedPlayers) > Number(maxSquadSize)) {
+        toast.error('Minimum players with recorded points cannot exceed maximum squad size.');
         return;
       }
     }
@@ -231,6 +216,8 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
           antiSelfBidding,
           unsoldRoundEnabled,
           allowPauseRequests,
+          winnerMethod,
+          minRatedPlayers: Number(minRatedPlayers) || 0,
           enabledSets: isIplFormat(auctionFormat) ? enabledSets : cinemaCategories,
           progressiveIncrements: true,
         },
@@ -380,43 +367,26 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
               })}
             </div>
 
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
-                  Host Display Name *
-                </label>
-                <input
-                  type="text"
-                  value={hostDisplayName}
-                  onChange={(e) => setHostDisplayName(e.target.value)}
-                  placeholder="e.g. Nishanth"
-                  maxLength={32}
-                  className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
-                  style={{
-                    backgroundColor: theme.colors.bg,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  }}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
-                  Your Franchise / Team Name *
-                </label>
-                <input
-                  type="text"
-                  value={hostTeamName}
-                  onChange={(e) => setHostTeamName(e.target.value)}
-                  placeholder="e.g. Royal Challengers"
-                  maxLength={36}
-                  className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
-                  style={{
-                    backgroundColor: theme.colors.bg,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  }}
-                />
-              </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
+                Host Display Name *
+              </label>
+              <input
+                type="text"
+                value={hostDisplayName}
+                onChange={(e) => setHostDisplayName(e.target.value)}
+                placeholder="e.g. Nishanth"
+                maxLength={32}
+                className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
+                style={{
+                  backgroundColor: theme.colors.bg,
+                  borderColor: theme.colors.border,
+                  color: theme.colors.text,
+                }}
+              />
+              <p className="text-[11px]" style={{ color: theme.colors.textMuted }}>
+                You will automatically be assigned to <strong>Team 1</strong>. Friends joining via link will pick from the remaining team slots.
+              </p>
             </div>
           </div>
         )}
@@ -426,10 +396,10 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="font-heading font-bold text-lg" style={{ color: theme.colors.text }}>
-                  Step B — Franchise Configuration
+                  Step B — Teams &amp; Purse
                 </h2>
                 <p className="text-xs mt-1" style={{ color: theme.colors.textSecondary }}>
-                  Configure the number of franchises, custom names, team colours, and starting purse.
+                  Select the number of teams. Team slots (Team 1, Team 2, ...) are created automatically for members to join.
                 </p>
               </div>
             </div>
@@ -495,7 +465,7 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
               </div>
             </div>
 
-            <div className="grid sm:grid-cols-2 gap-3">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {teams.map((t, idx) => (
                 <div
                   key={idx}
@@ -512,43 +482,20 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
                       const val = e.target.value;
                       setTeams((prev) => prev.map((item, i) => (i === idx ? { ...item, color: val } : item)));
                     }}
-                    className="w-9 h-9 rounded-lg border-0 bg-transparent cursor-pointer shrink-0"
-                    title="Select franchise colour"
+                    className="w-8 h-8 rounded-lg border-0 bg-transparent cursor-pointer shrink-0"
+                    title="Select team colour"
                   />
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-heading uppercase tracking-wider" style={{ color: theme.colors.textMuted }}>
-                        {idx === 0 ? 'Host Franchise' : `Slot #${idx + 1}`}
-                      </span>
+                    <div className="font-heading font-bold text-sm" style={{ color: theme.colors.text }}>
+                      {t.name}
                     </div>
-                    <input
-                      type="text"
-                      value={t.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setTeams((prev) => prev.map((item, i) => (i === idx ? { ...item, name: val } : item)));
-                      }}
-                      className="w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
-                      style={{
-                        backgroundColor: theme.colors.bg,
-                        borderColor: theme.colors.border,
-                        color: theme.colors.text,
-                      }}
-                    />
+                    <div className="text-[11px]" style={{ color: idx === 0 ? theme.colors.accentPrimary : theme.colors.textMuted }}>
+                      {idx === 0 ? 'Host Slot (Auto-assigned)' : 'Open for joining members'}
+                    </div>
                   </div>
                 </div>
               ))}
             </div>
-
-            <label className="flex items-center gap-2.5 text-xs cursor-pointer" style={{ color: theme.colors.textSecondary }}>
-              <input
-                type="checkbox"
-                checked={allowCustomTeams}
-                onChange={(e) => setAllowCustomTeams(e.target.checked)}
-                className="rounded"
-              />
-              <span>Allow joining friends to enter their own custom team name if slots remain</span>
-            </label>
           </div>
         )}
 
@@ -811,6 +758,78 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
             </div>
 
             <div
+              className="p-4 rounded-2xl border space-y-3"
+              style={{ backgroundColor: theme.colors.surface, borderColor: theme.colors.border }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-heading font-bold uppercase tracking-wider text-[#06B6D4]">
+                    Winner Determination Method &amp; Eligibility
+                  </div>
+                  <p className="text-[11px] mt-0.5" style={{ color: theme.colors.textSecondary }}>
+                    Choose how the winning team is decided and the minimum squad eligibility required to qualify.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
+                {[
+                  {
+                    id: 'total_points',
+                    title: 'Total Points (Sum)',
+                    desc: 'Sum of all purchased players’ points. Tie-breaker: Average Points → Draw.',
+                  },
+                  {
+                    id: 'average_points',
+                    title: 'Average Points (Mean)',
+                    desc: 'Total Points ÷ eligible purchased players. Tie-breaker: Total Points → Draw.',
+                  },
+                ].map((opt) => {
+                  const selected = winnerMethod === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setWinnerMethod(opt.id)}
+                      className="p-3 rounded-xl border text-left transition-all cursor-pointer"
+                      style={{
+                        backgroundColor: selected ? 'rgba(6,182,212,0.14)' : theme.colors.bg,
+                        borderColor: selected ? '#06B6D4' : theme.colors.border,
+                      }}
+                    >
+                      <div className="font-heading font-bold text-xs" style={{ color: theme.colors.text }}>
+                        {opt.title}
+                      </div>
+                      <p className="text-[11px] mt-1" style={{ color: theme.colors.textSecondary }}>
+                        {opt.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
+                    Min Players with Recorded Points (Optional, 0 = None)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={maxSquadSize}
+                    value={minRatedPlayers}
+                    onChange={(e) => setMinRatedPlayers(Math.max(0, Math.min(maxSquadSize, Number(e.target.value) || 0)))}
+                    className="w-full rounded-xl border px-3 py-2 text-xs font-mono focus:outline-none"
+                    style={{ backgroundColor: theme.colors.bg, borderColor: theme.colors.border, color: theme.colors.text }}
+                  />
+                </div>
+                <div className="p-3 rounded-xl border text-[11px] flex items-center" style={{ backgroundColor: theme.colors.bg, borderColor: theme.colors.border, color: theme.colors.textSecondary }}>
+                  Teams below <strong className="mx-1 text-[#F8FAFC]">{minSquadSize}</strong> players{minRatedPlayers > 0 ? ` or < ${minRatedPlayers} rated` : ''} are marked <strong className="ml-1 text-[#F59E0B]">Not Eligible</strong> and cannot win.
+                </div>
+              </div>
+            </div>
+
+            <div
               className="p-4 rounded-2xl border space-y-2"
               style={{ backgroundColor: theme.colors.bg, borderColor: theme.colors.border }}
             >
@@ -848,7 +867,7 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
                   Host: <strong>{hostDisplayName}</strong> ({teams[0]?.name})
                 </div>
                 <div style={{ color: theme.colors.textSecondary }}>
-                  Franchises: {teamCount} • Custom teams: {allowCustomTeams ? 'Allowed' : 'Host-defined'} • PIN: {joinPin ? 'Enabled' : 'None'}
+                  Teams: {teamCount} (auto-named Team 1–Team {teamCount}) • PIN: {joinPin ? 'Enabled' : 'None'} • Scoring: {winnerMethod === 'average_points' ? 'Average Points' : 'Total Points'}
                 </div>
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {teams.map((t, i) => (

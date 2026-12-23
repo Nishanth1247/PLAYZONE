@@ -43,8 +43,10 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   const [draftName, setDraftName] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
 
   const notifyPeersRef = useRef(() => {});
+  const loadSnapshotRef = useRef(async () => {});
 
   const loadSnapshot = useCallback(async () => {
     try {
@@ -81,6 +83,10 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   }, [roomCode, onExitLobby, onLaunchGame]);
 
   useEffect(() => {
+    loadSnapshotRef.current = loadSnapshot;
+  }, [loadSnapshot]);
+
+  useEffect(() => {
     loadSnapshot();
   }, [loadSnapshot]);
 
@@ -88,21 +94,35 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   useEffect(() => {
     if (snapshot?.admissionStatus !== 'pending') return undefined;
     const id = setInterval(() => {
-      loadSnapshot();
+      loadSnapshotRef.current();
+    }, 2000);
+    return () => clearInterval(id);
+  }, [snapshot?.admissionStatus]);
+
+  // Background safety sync ONLY while Realtime channel is not SUBSCRIBED
+  useEffect(() => {
+    if (realtimeConnected || !snapshot?.room?.id || snapshot?.admissionStatus === 'pending') return undefined;
+    const id = setInterval(() => {
+      loadSnapshotRef.current();
     }, 2500);
     return () => clearInterval(id);
-  }, [snapshot?.admissionStatus, loadSnapshot]);
+  }, [realtimeConnected, snapshot?.room?.id, snapshot?.admissionStatus]);
 
-  // Auto-resync on network reconnect or tab focus
+  // Auto-resync on network reconnect, tab focus, or visibility change
   useEffect(() => {
-    const handleFocusOrOnline = () => loadSnapshot();
+    const handleFocusOrOnline = () => {
+      if (document.visibilityState === 'hidden') return;
+      loadSnapshotRef.current();
+    };
     window.addEventListener('online', handleFocusOrOnline);
     window.addEventListener('focus', handleFocusOrOnline);
+    document.addEventListener('visibilitychange', handleFocusOrOnline);
     return () => {
       window.removeEventListener('online', handleFocusOrOnline);
       window.removeEventListener('focus', handleFocusOrOnline);
+      document.removeEventListener('visibilitychange', handleFocusOrOnline);
     };
-  }, [loadSnapshot]);
+  }, []);
 
   useEffect(() => {
     const realtimeTopic = snapshot?.room?.realtime_topic;
@@ -113,22 +133,24 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
       roomCode,
       realtimeJwt: snapshot?.realtimeJwt,
       onRoomUpdate: () => {
-        loadSnapshot();
+        loadSnapshotRef.current();
       },
       onPresenceSync: (ids) => {
         setOnlineMemberIds(ids);
       },
+      onStatusChange: (status) => {
+        setRealtimeConnected(status === 'SUBSCRIBED');
+      },
     });
 
     notifyPeersRef.current = sub.notifyPeers;
-    // Notify existing peers immediately when a new member subscribes
-    sub.notifyPeers();
 
     return () => {
+      setRealtimeConnected(false);
       notifyPeersRef.current = () => {};
       sub.unsubscribe();
     };
-  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, loadSnapshot]);
+  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, roomCode]);
 
   if (loading) {
     return (

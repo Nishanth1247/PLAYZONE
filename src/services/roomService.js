@@ -334,7 +334,7 @@ export async function updateMemberState(roomId, roomCode, updates = {}) {
     throw formatSupabaseError(error, 'Failed to update participant state');
   }
 
-  invokeGatewayRequired(client, {
+  await invokeGatewayRequired(client, {
     action: 'sync',
     roomCode: String(roomCode || '').trim().toUpperCase(),
     memberToken,
@@ -383,7 +383,7 @@ export async function hostManageRoom(roomId, roomCode, action, { targetMemberId 
     return;
   }
 
-  invokeGatewayRequired(client, {
+  await invokeGatewayRequired(client, {
     action: 'sync',
     roomCode: String(roomCode || '').trim().toUpperCase(),
     memberToken,
@@ -434,6 +434,8 @@ export async function auctionRoomAction(roomId, roomCode, action, expectedVersio
  * lacks `realtime.messages` policies or JWT secret alignment, automatically falls
  * back to the 256-bit secret `realtimeTopic` channel so live updates never drop.
  */
+const topicSubscribers = new Map();
+
 export function subscribeToRoom(
   realtimeTopic,
   memberId,
@@ -446,12 +448,38 @@ export function subscribeToRoom(
     client.realtime.setAuth(tokenToUse);
   }
 
+  const subToken = Symbol('room_sub');
+  if (!topicSubscribers.has(realtimeTopic)) {
+    topicSubscribers.set(realtimeTopic, new Set());
+  }
+  topicSubscribers.get(realtimeTopic).add(subToken);
+
   let activeChannel = null;
   let isDisposed = false;
+  let isSubscribed = false;
   let didFallback = false;
+  let fallbackTimer = null;
+  const pendingNotifyQueue = [];
+
+  const flushQueue = (ch) => {
+    if (!ch || !isSubscribed) return;
+    while (pendingNotifyQueue.length > 0) {
+      const payload = pendingNotifyQueue.shift();
+      try {
+        ch.send({
+          type: 'broadcast',
+          event: 'room_sync',
+          payload: { ...(payload || {}), ts: Date.now() },
+        });
+      } catch {
+        // Ignore broadcast send failures
+      }
+    }
+  };
 
   const attachChannel = (usePrivate) => {
     if (isDisposed) return;
+    clearTimeout(fallbackTimer);
 
     const ch = client
       .channel(realtimeTopic, {
@@ -462,15 +490,20 @@ export function subscribeToRoom(
         },
       })
       .on('broadcast', { event: 'room_sync' }, ({ payload }) => {
-        onRoomUpdate?.(payload || {});
+        if (!isDisposed) onRoomUpdate?.(payload || {});
       })
       .on('presence', { event: 'sync' }, () => {
+        if (isDisposed) return;
         const state = ch.presenceState();
         const onlineIds = new Set(Object.keys(state));
         onPresenceSync?.(onlineIds);
       })
       .subscribe(async (status) => {
         if (isDisposed) return;
+        isSubscribed = status === 'SUBSCRIBED';
+        if (isSubscribed) {
+          clearTimeout(fallbackTimer);
+        }
         onStatusChange?.(status);
 
         if (status === 'SUBSCRIBED') {
@@ -482,8 +515,10 @@ export function subscribeToRoom(
           } catch {
             // Ignore presence track failures
           }
+          flushQueue(ch);
         } else if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && usePrivate && !didFallback) {
           didFallback = true;
+          clearTimeout(fallbackTimer);
           try {
             client.removeChannel(ch);
           } catch {
@@ -492,6 +527,20 @@ export function subscribeToRoom(
           attachChannel(false);
         }
       });
+
+    if (usePrivate && !didFallback) {
+      fallbackTimer = setTimeout(() => {
+        if (!isDisposed && !isSubscribed && !didFallback) {
+          didFallback = true;
+          try {
+            client.removeChannel(ch);
+          } catch {
+            // Ignore cleanup error
+          }
+          attachChannel(false);
+        }
+      }, 2500);
+    }
 
     activeChannel = ch;
   };
@@ -510,13 +559,17 @@ export function subscribeToRoom(
     }
   }, 5 * 60 * 1000);
 
-  const notifyPeers = () => {
-    if (!activeChannel) return;
+  const notifyPeers = (payload = {}) => {
+    if (isDisposed) return;
+    if (!activeChannel || !isSubscribed) {
+      pendingNotifyQueue.push(payload);
+      return;
+    }
     try {
       activeChannel.send({
         type: 'broadcast',
         event: 'room_sync',
-        payload: { ts: Date.now() },
+        payload: { ...payload, ts: Date.now() },
       });
     } catch {
       // Ignore broadcast send failures
@@ -527,15 +580,24 @@ export function subscribeToRoom(
     notifyPeers,
     unsubscribe: () => {
       isDisposed = true;
+      isSubscribed = false;
+      clearTimeout(fallbackTimer);
       clearInterval(refreshInterval);
-      if (activeChannel) {
-        try {
-          client.removeChannel(activeChannel);
-        } catch {
-          // Ignore cleanup errors
+      const subs = topicSubscribers.get(realtimeTopic);
+      if (subs) {
+        subs.delete(subToken);
+        if (subs.size === 0) {
+          topicSubscribers.delete(realtimeTopic);
+          if (activeChannel) {
+            try {
+              client.removeChannel(activeChannel);
+            } catch {
+              // Ignore cleanup errors
+            }
+          }
         }
-        activeChannel = null;
       }
+      activeChannel = null;
     },
   };
 }

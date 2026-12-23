@@ -115,6 +115,8 @@ export const SetupWizard = () => {
   const [antiSelfBidding, setAntiSelfBidding] = useState(true);
   const [allowReAuction, setAllowReAuction] = useState(true);
   const [randomEvents, setRandomEvents] = useState(true);
+  const [winnerMethod, setWinnerMethod] = useState('total_points');
+  const [minRatedPlayers, setMinRatedPlayers] = useState(0);
   // Strict rating concealment globally enforced
   const hideRatingsDuringAuction = true;
 
@@ -249,6 +251,8 @@ export const SetupWizard = () => {
         antiSelfBidding,
         allowReAuction,
         randomEvents,
+        winnerMethod,
+        minRatedPlayers: Number(minRatedPlayers) || 0,
         hideRatingsDuringAuction: true,
       },
       teams,
@@ -741,6 +745,46 @@ export const SetupWizard = () => {
                     <li>• ₹25 Cr – ₹50 Cr: <strong className="text-[#C5A46D]">+₹5.00 Cr</strong></li>
                     <li>• ≥ ₹50 Cr: <strong className="text-[#C5A46D]">+₹10.00 Cr</strong></li>
                   </ul>
+                </div>
+              </div>
+
+              {/* Winner Determination & Eligibility */}
+              <div className="sm:col-span-2 p-4 rounded-2xl bg-[#102C27] border border-[#35574B] space-y-3">
+                <span className="text-xs font-bold text-[#F5F0E5] font-heading uppercase block">
+                  Winner Determination Method &amp; Eligibility
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {[
+                    { id: 'total_points', label: 'Total Points (Sum)', sub: 'Sum of purchased players’ points' },
+                    { id: 'average_points', label: 'Average Points (Mean)', sub: 'Total Points ÷ rated players' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setWinnerMethod(opt.id)}
+                      className={`p-3 rounded-xl border text-left cursor-pointer ${
+                        winnerMethod === opt.id
+                          ? 'bg-[#193B33] border-[#C5A46D] text-[#F5F0E5]'
+                          : 'bg-[#102C27] border-[#35574B] text-[#B6C5B5]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{opt.label}</div>
+                      <div className="text-[11px] opacity-80">{opt.sub}</div>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <label className="text-[11px] text-[#B6C5B5]">
+                    Min Players w/ Recorded Points:
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={squadSize}
+                    value={minRatedPlayers}
+                    onChange={(e) => setMinRatedPlayers(Math.max(0, Math.min(squadSize, Number(e.target.value) || 0)))}
+                    className="w-20 rounded-lg px-2.5 py-1 text-xs font-mono bg-[#193B33] border border-[#35574B] text-[#F5F0E5]"
+                  />
                 </div>
               </div>
 

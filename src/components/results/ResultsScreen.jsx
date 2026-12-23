@@ -851,6 +851,11 @@ export const ResultsScreen = () => {
       <AuctionResultsDashboard
         title={name}
         subtitle={`${category || 'Auction'} • Official Analytics & Export`}
+        auctionFormat={auction.auctionFormat || rules?.auctionFormat || 'cinema'}
+        minSquadSize={Number(rules?.minSquadSize || 1)}
+        minRatedPlayers={Number(rules?.minRatedPlayers || 0)}
+        winnerMethod={rules?.winnerMethod || 'total_points'}
+        maxOverseas={rules?.maxOverseas ?? null}
         teams={teams.map((t) => ({
           id: t.id,
           name: t.name,

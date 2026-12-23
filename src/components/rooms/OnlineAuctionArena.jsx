@@ -32,7 +32,6 @@ import {
 import { getProgressiveIncrement, getProgressiveTierLabel } from '../../services/auctionEngine';
 import { AuctionResultsDashboard } from '../results/AuctionResultsDashboard';
 import { PlayerRevealCeremony } from '../auction/PlayerRevealCeremony';
-import { SoldBucketAnimation } from '../auction/SoldBucketAnimation';
 
 const ACTION_FEEDBACK = {
   bid: 'Bid placed!',
@@ -54,13 +53,12 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   const [onlineMemberIds, setOnlineMemberIds] = useState(new Set());
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
-  const [activeBucketSettlement, setActiveBucketSettlement] = useState(null);
   const [isNewBidFlash, setIsNewBidFlash] = useState(false);
   const notifyPeersRef = useRef(() => {});
+  const refreshStateRef = useRef(async () => {});
   const clockOffsetMsRef = useRef(0);
   const autoSettleVersionRef = useRef(null);
   const lastAnnouncedLotRef = useRef(null);
-  const lastAnimatedSettlementRef = useRef(null);
   const prevBidCountRef = useRef(0);
   const refreshInFlightRef = useRef(false);
   const pendingRefreshRef = useRef(false);
@@ -105,6 +103,10 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   }, [roomCode, onExitRoom]);
 
   useEffect(() => {
+    refreshStateRef.current = refreshState;
+  }, [refreshState]);
+
+  useEffect(() => {
     refreshState();
   }, [refreshState]);
 
@@ -112,7 +114,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
   useEffect(() => {
     const handleReconnect = () => {
       if (document.visibilityState === 'hidden') return;
-      refreshState();
+      refreshStateRef.current();
     };
     window.addEventListener('online', handleReconnect);
     window.addEventListener('focus', handleReconnect);
@@ -122,7 +124,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
       window.removeEventListener('focus', handleReconnect);
       document.removeEventListener('visibilitychange', handleReconnect);
     };
-  }, [refreshState]);
+  }, []);
 
   // Stable room-scoped Realtime Broadcast + Presence subscription (does NOT tear down on JWT refresh)
   useEffect(() => {
@@ -143,7 +145,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
             return prev;
           });
         }
-        refreshState();
+        refreshStateRef.current();
       },
       onPresenceSync: (ids) => {
         setOnlineMemberIds(ids);
@@ -159,7 +161,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
       notifyPeersRef.current = () => {};
       sub.unsubscribe();
     };
-  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, roomCode, refreshState]);
+  }, [snapshot?.room?.realtime_topic, snapshot?.currentMemberId, roomCode]);
 
   // Lightweight safety resync ONLY while Realtime channel is not SUBSCRIBED
   useEffect(() => {
@@ -170,15 +172,11 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
     return () => clearInterval(fallbackId);
   }, [realtimeConnected, snapshot?.room?.id, refreshState]);
 
-  // Trigger authoritative SOLD/UNSOLD bucket animation & toast once per unique settlement
+  // Announce authoritative SOLD/UNSOLD toast once per unique settlement
   useEffect(() => {
     const settlement = snapshot?.auctionState?.last_settlement;
     if (!settlement?.playerId) return;
     const key = `${settlement.playerId}_${settlement.settledAt || settlement.type}`;
-    if (lastAnimatedSettlementRef.current !== key) {
-      lastAnimatedSettlementRef.current = key;
-      setActiveBucketSettlement(settlement);
-    }
 
     if (settlement.autoSettled && lastAnnouncedLotRef.current !== key) {
       lastAnnouncedLotRef.current = key;
@@ -366,10 +364,6 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   return (
     <div className="min-h-screen bg-[#0B1220] text-[#F8FAFC]">
-      <SoldBucketAnimation
-        settlement={activeBucketSettlement}
-        onDone={() => setActiveBucketSettlement(null)}
-      />
       <div className="max-w-[1580px] mx-auto px-4 sm:px-6 py-5 space-y-5">
         {/* TOP HEADER & PROGRESS */}
         <div className="rounded-2xl border border-[#1E3258] bg-[#111C33] px-4 py-3.5 shadow-lg space-y-3">
@@ -539,6 +533,8 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
             }
             auctionFormat={auctionFormat}
             minSquadSize={minSquadSize}
+            minRatedPlayers={Number(config?.min_rated_players || 0)}
+            winnerMethod={config?.winner_method || 'total_points'}
             maxOverseas={maxOverseas}
             teams={teams.map((t) => ({
               id: t.id,

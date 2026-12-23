@@ -161,6 +161,8 @@ async function run() {
         revealDuration: 5,
         unsoldRoundEnabled: true,
         allowPauseRequests: true,
+        winnerMethod: 'average_points',
+        minRatedPlayers: 1,
       }),
       JSON.stringify([
         { id: 'p1', name: 'Overseas 1', role: 'Bowler', category: 'Fast Bowlers', nationality: 'Australia', isOverseas: true, isCapped: true, auctionSet: 'Fast Bowlers', basePrice: 2, rating: 92 },
@@ -174,6 +176,19 @@ async function run() {
   assert.equal(created.ok, true);
   const roomId = created.roomId;
   const hostToken = created.memberToken;
+
+  // Verify get_room_preview returns claimedBy for Team Alpha (host) and open status for Team Beta
+  const previewRes = await db.query(`SELECT public.get_room_preview($1, 'dual-test-ip') AS res`, [created.roomCode]);
+  const previewTeams = previewRes.rows[0].res.preview.teams;
+  assert.equal(previewTeams[0].isClaimed, true);
+  assert.equal(previewTeams[0].claimedBy, 'Host');
+  assert.equal(previewTeams[1].isClaimed, false);
+  assert.equal(previewTeams[1].claimedBy, null);
+
+  // Verify winner_method & min_rated_players stored in snapshot config
+  const snapRes = await db.query(`SELECT public.get_room_snapshot($1, $2) AS snap`, [created.roomCode, hostToken]);
+  assert.equal(snapRes.rows[0].snap.config.winner_method, 'average_points');
+  assert.equal(snapRes.rows[0].snap.config.min_rated_players, 1);
 
   // Join second player & approve
   const teamsRes = await db.query(`SELECT id FROM public.room_teams WHERE room_id = $1 ORDER BY team_index ASC`, [roomId]);

@@ -13,27 +13,26 @@ export const UnsoldPromptModal = ({
   onReAuctionNow,
 }) => {
   const data = unsoldData || promptData;
-  if (!data) return null;
-  const item = data.item || data;
-  if (!item) return null;
-
+  const item = data?.item || data;
   const handleReAuction = onReAuctionNow || onReAuction;
   const [countdown, setCountdown] = useState(4);
 
   useEffect(() => {
+    if (!data || !item) return undefined;
+    setCountdown(4);
     const timer = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          onNext?.();
-          return 0;
-        }
-        return prev - 1;
-      });
+      setCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [onNext]);
+  }, [data, item]);
+
+  useEffect(() => {
+    if (!data || !item || countdown !== 0) return;
+    onNext?.();
+  }, [countdown, data, item, onNext]);
+
+  if (!data || !item) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">

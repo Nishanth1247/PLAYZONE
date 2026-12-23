@@ -229,6 +229,8 @@ export const AuctionProvider = ({ children }) => {
         allowReAuction: setupData.rules?.allowReAuction !== false,
         unsoldRoundEnabled: Boolean(setupData.rules?.unsoldRoundEnabled),
         allowPauseRequests: setupData.rules?.allowPauseRequests !== false,
+        winnerMethod: setupData.rules?.winnerMethod || 'total_points',
+        minRatedPlayers: Number(setupData.rules?.minRatedPlayers || 0),
         randomEvents: Boolean(setupData.rules?.randomEvents),
         hideRatingsDuringAuction: Boolean(setupData.rules?.hideRatingsDuringAuction),
       },
@@ -1474,18 +1476,26 @@ export const AuctionProvider = ({ children }) => {
     setAuction(updatedAuction);
     auctionRef.current = updatedAuction;
 
-    // Case A: Zero bids and all teams opted out -> immediate UNSOLD
+    // Case A: Zero bids and all teams opted out -> immediate UNSOLD & advance
     if (!curAuction.highestBidder && remainingActive.length === 0) {
       setTimeout(() => {
         if (settleCurrentLotRef.current) {
           settleCurrentLotRef.current({ forceUnsold: true, reason: 'all_not_interested' });
+          setTimeout(() => {
+            setUnsoldPrompt(null);
+            advanceToNextItem();
+          }, 500);
         }
       }, 30);
-    // Case B: At least one bid and only 1 active bidder remains -> immediate SOLD
+    // Case B: At least one bid and only 1 active bidder remains -> immediate SOLD & advance
     } else if (curAuction.highestBidder && remainingActive.length <= 1) {
       setTimeout(() => {
         if (settleCurrentLotRef.current) {
           settleCurrentLotRef.current({ forceSold: true, reason: 'single_bidder_remaining' });
+          setTimeout(() => {
+            setSaleCelebration(null);
+            advanceToNextItem();
+          }, 500);
         }
       }, 30);
     }
