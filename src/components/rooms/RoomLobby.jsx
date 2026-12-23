@@ -242,7 +242,8 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const claimedTeamIds = new Set(approvedMembers.map((m) => m.team_id).filter(Boolean));
-  const availableTeams = teams.filter((t) => !claimedTeamIds.has(t.id));
+  const isSharedTeamRoom = room.game_type === 'auction' || Boolean(room.allow_custom_teams);
+  const availableTeams = isSharedTeamRoom ? teams : teams.filter((t) => !claimedTeamIds.has(t.id));
 
   const handleCopyInvite = async () => {
     try {
@@ -697,7 +698,7 @@ export const RoomLobby = ({ roomCode, onLaunchGame, onExitLobby }) => {
                       {member.is_ready ? 'Ready' : 'Waiting'}
                     </span>
 
-                    {isHost && availableTeams.length > 0 && (
+                    {isHost && room.status === 'lobby' && availableTeams.length > 0 && (
                       <select
                         value=""
                         onChange={(e) => handleHostAssignTeam(member.id, e.target.value)}

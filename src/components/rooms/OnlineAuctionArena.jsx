@@ -291,7 +291,7 @@ export const OnlineAuctionArena = ({ roomCode, onExitRoom }) => {
 
   const auctionFormat = config?.auction_format || 'cinema';
   const isIpl = auctionFormat === 'ipl_full' || auctionFormat === 'ipl_quick';
-  const minSquadSize = Number(config?.min_squad_size || 1);
+  const minSquadSize = Number(config?.min_squad_size ?? 0);
   const maxSquadSize = Number(config?.max_squad_size || 8);
   const maxOverseas = isIpl ? Number(config?.max_overseas ?? (auctionFormat === 'ipl_full' ? 8 : 3)) : null;
   const antiSelfBidding = config?.anti_self_bidding ?? true;

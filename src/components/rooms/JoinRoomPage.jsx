@@ -68,15 +68,18 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
 
       setPreview(data);
 
-      const availableTeams = (data.teams || []).filter((t) => !t.isClaimed);
-      if (availableTeams.length > 0) {
-        setSelectedTeamId(availableTeams[0].id);
-        setUseCustomTeam(false);
-      } else if (data.allowCustomTeams && (data.teams?.length || 0) < data.maxTeams) {
+      const isAuctionOrOpen = data.gameType === 'auction' || Boolean(data.allowCustomTeams);
+      if (isAuctionOrOpen) {
         setSelectedTeamId('');
         setUseCustomTeam(true);
       } else {
-        setSelectedTeamId('');
+        const availableTeams = (data.teams || []).filter((t) => !t.isClaimed);
+        if (availableTeams.length > 0) {
+          setSelectedTeamId(availableTeams[0].id);
+          setUseCustomTeam(false);
+        } else {
+          setSelectedTeamId('');
+        }
       }
     } catch (err) {
       setPreview(null);
@@ -142,6 +145,8 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
     }
   };
 
+  const isRoomFull = (preview?.memberCount || 0) >= (preview?.maxTeams || 16);
+  const isOpenTeamRegistration = preview?.gameType === 'auction' || Boolean(preview?.allowCustomTeams);
   const availableTeams = (preview?.teams || []).filter((t) => !t.isClaimed);
   const canCreateCustom =
     Boolean(preview?.allowCustomTeams) &&
@@ -262,17 +267,21 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
               <div className="p-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200">
                 This room is no longer accepting new participants ({preview.status}).
               </div>
+            ) : isRoomFull ? (
+              <div className="p-4 rounded-2xl border border-red-500/40 bg-red-500/10 text-xs text-red-300">
+                This room has reached its maximum participant limit ({preview.memberCount}/{preview.maxTeams}).
+              </div>
             ) : (
               <>
                 <div className="space-y-1.5">
                   <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
-                    Your Display Name *
+                    Participant Name *
                   </label>
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Enter your name"
+                    placeholder="e.g. NISHANTH"
                     maxLength={32}
                     required
                     className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
@@ -280,6 +289,54 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                   />
                 </div>
 
+                {isOpenTeamRegistration ? (
+                  <div className="space-y-2.5">
+                    <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
+                      Team Name *
+                    </label>
+                    <input
+                      type="text"
+                      value={customTeamName}
+                      onChange={(e) => setCustomTeamName(e.target.value)}
+                      placeholder="e.g. CSK"
+                      maxLength={40}
+                      required
+                      className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
+                      style={{ backgroundColor: theme.colors.bg, borderColor: theme.colors.border, color: theme.colors.text }}
+                    />
+                    {(preview.teams || []).length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px]" style={{ color: theme.colors.textMuted }}>
+                          Existing teams in room (click to join same team, or type a new team name above):
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {(preview.teams || []).map((team) => (
+                            <button
+                              key={team.id}
+                              type="button"
+                              onClick={() => setCustomTeamName(team.name)}
+                              className="px-2.5 py-1 rounded-lg border text-[11px] font-heading font-semibold flex items-center gap-1.5 cursor-pointer transition-all"
+                              style={{
+                                backgroundColor:
+                                  customTeamName.trim().toLowerCase() === team.name.toLowerCase()
+                                    ? `${team.color}25`
+                                    : theme.colors.surface,
+                                borderColor:
+                                  customTeamName.trim().toLowerCase() === team.name.toLowerCase()
+                                    ? team.color
+                                    : theme.colors.border,
+                                color: theme.colors.text,
+                              }}
+                            >
+                              <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: team.color }} />
+                              <span>{team.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-heading font-semibold" style={{ color: theme.colors.textSecondary }}>
@@ -368,6 +425,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
                     />
                   )}
                 </div>
+                )}
 
                 {preview.hasPin && (
                   <div className="space-y-1.5">
@@ -390,7 +448,7 @@ export const JoinRoomPage = ({ initialRoomCode = '', onJoinedRoom, onBackHome })
 
                 <button
                   type="submit"
-                  disabled={isJoining || (!useCustomTeam && availableTeams.length === 0)}
+                  disabled={isJoining || isRoomFull || (!isOpenTeamRegistration && !useCustomTeam && availableTeams.length === 0)}
                   className="w-full py-3 rounded-xl font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: theme.colors.accentPrimary, color: '#101418' }}
                 >

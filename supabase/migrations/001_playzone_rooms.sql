@@ -155,16 +155,13 @@ ALTER TABLE public.room_members
 CREATE INDEX IF NOT EXISTS idx_room_members_room_id ON public.room_members (room_id);
 
 DROP INDEX IF EXISTS public.uq_room_members_room_team;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_room_members_room_team
-  ON public.room_members (room_id, team_id)
-  WHERE team_id IS NOT NULL AND admission_status = 'approved';
 
 CREATE TABLE IF NOT EXISTS public.room_game_config (
   room_id uuid PRIMARY KEY REFERENCES public.rooms(id) ON DELETE CASCADE,
   game_type text NOT NULL CHECK (game_type IN ('auction', 'battle')),
   auction_format text NOT NULL DEFAULT 'cinema' CHECK (auction_format IN ('ipl_full', 'ipl_quick', 'cinema')),
   starting_purse numeric(10,2) NOT NULL DEFAULT 100 CHECK (starting_purse > 0 AND starting_purse <= 100000),
-  min_squad_size integer NOT NULL DEFAULT 1 CHECK (min_squad_size >= 1 AND min_squad_size <= 50),
+  min_squad_size integer NOT NULL DEFAULT 0 CHECK (min_squad_size >= 0 AND min_squad_size <= 50),
   max_squad_size integer NOT NULL DEFAULT 8 CHECK (max_squad_size >= 1 AND max_squad_size <= 50),
   max_overseas integer,
   players_per_team integer NOT NULL DEFAULT 3 CHECK (players_per_team >= 1 AND players_per_team <= 25),
@@ -191,6 +188,13 @@ ALTER TABLE public.room_game_config
   ADD COLUMN IF NOT EXISTS winner_method text NOT NULL DEFAULT 'total_points',
   ADD COLUMN IF NOT EXISTS min_rated_players integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS enabled_sets jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+DO $$
+BEGIN
+  ALTER TABLE public.room_game_config DROP CONSTRAINT IF EXISTS room_game_config_min_squad_size_check;
+  ALTER TABLE public.room_game_config ADD CONSTRAINT room_game_config_min_squad_size_check
+    CHECK (min_squad_size >= 0 AND min_squad_size <= 50);
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.room_players (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -707,8 +711,8 @@ BEGIN
   IF jsonb_typeof(COALESCE(p_teams, '[]'::jsonb)) <> 'array' THEN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Teams payload must be a JSON array');
   END IF;
-  IF jsonb_array_length(COALESCE(p_teams, '[]'::jsonb)) < 2 OR jsonb_array_length(p_teams) > p_max_teams THEN
-    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Teams count must be between 2 and max_teams');
+  IF jsonb_array_length(COALESCE(p_teams, '[]'::jsonb)) < 1 OR jsonb_array_length(p_teams) > p_max_teams THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Teams count must be between 1 and max participants');
   END IF;
 
   IF jsonb_typeof(COALESCE(p_players, '[]'::jsonb)) <> 'array' THEN
@@ -727,7 +731,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid numeric value for startingPurse');
   END IF;
 
-  SELECT ok, val INTO v_parse_ok, v_min_squad FROM public._safe_jsonb_int(p_config, 'minSquadSize', 1);
+  SELECT ok, val INTO v_parse_ok, v_min_squad FROM public._safe_jsonb_int(p_config, 'minSquadSize', 0);
   IF NOT v_parse_ok THEN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid integer value for minSquadSize');
   END IF;
@@ -765,7 +769,7 @@ BEGIN
   IF v_starting_purse <= 0 OR v_starting_purse > 100000 THEN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Starting purse must be between 0.01 and 100000');
   END IF;
-  IF v_min_squad < 1 OR v_max_squad < v_min_squad OR v_max_squad > 50 THEN
+  IF v_min_squad < 0 OR v_max_squad < v_min_squad OR v_max_squad > 50 THEN
     RETURN jsonb_build_object('ok', false, 'code', 'validation_error', 'error', 'Invalid squad size configuration');
   END IF;
   IF v_players_per_team < 1 OR v_players_per_team > 25 OR v_match_lineup < 1 OR v_match_lineup > v_players_per_team THEN
@@ -1266,7 +1270,14 @@ BEGIN
     SELECT 1 FROM public.room_members
     WHERE room_id = v_room.id AND lower(display_name) = lower(trim(p_display_name))
   ) THEN
-    RETURN jsonb_build_object('ok', false, 'code', 'name_taken', 'error', 'Display name is already taken in this room');
+    RETURN jsonb_build_object('ok', false, 'code', 'name_taken', 'error', 'Participant name is already taken in this room');
+  END IF;
+
+  IF (
+    SELECT count(*) FROM public.room_members
+    WHERE room_id = v_room.id AND admission_status IN ('approved', 'pending')
+  ) >= v_room.max_teams THEN
+    RETURN jsonb_build_object('ok', false, 'code', 'room_full', 'error', format('Room is full (%s/%s participants)', v_room.max_teams, v_room.max_teams));
   END IF;
 
   IF p_team_id IS NOT NULL THEN
@@ -1293,7 +1304,7 @@ BEGIN
       v_team_id := v_target_team.id;
       v_team_name := v_target_team.name;
     ELSE
-      IF NOT v_room.allow_custom_teams THEN
+      IF NOT (v_room.allow_custom_teams OR v_room.game_type = 'auction') THEN
         RETURN jsonb_build_object('ok', false, 'code', 'custom_teams_disabled', 'error', 'Please select one of the host-configured teams');
       END IF;
 
@@ -1307,7 +1318,13 @@ BEGIN
       INSERT INTO public.room_teams (
         room_id, team_index, name, color, starting_purse, remaining_purse, is_custom
       ) VALUES (
-        v_room.id, v_team_count + 1, trim(p_team_name), '#45C4A1', COALESCE(v_starting_purse, 100), COALESCE(v_starting_purse, 100), true
+        v_room.id,
+        v_team_count + 1,
+        trim(p_team_name),
+        (ARRAY['#45C4A1','#2563EB','#D97858','#D6A568','#8B5CF6','#06B6D4','#22C55E','#EC4899'])[(v_team_count % 8) + 1],
+        COALESCE(v_starting_purse, 100),
+        COALESCE(v_starting_purse, 100),
+        true
       )
       RETURNING id, name INTO v_team_id, v_team_name;
     END IF;
@@ -1718,6 +1735,14 @@ BEGIN
     SELECT * INTO v_target_member FROM public.room_members WHERE id = p_target_member_id AND room_id = p_room_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Participant not found'; END IF;
     IF v_target_member.admission_status = 'rejected' THEN RAISE EXCEPTION 'Participant was already rejected'; END IF;
+    IF v_target_member.admission_status <> 'approved' THEN
+      SELECT count(*) INTO v_member_count
+      FROM public.room_members
+      WHERE room_id = p_room_id AND admission_status = 'approved';
+      IF v_member_count >= v_room.max_teams THEN
+        RAISE EXCEPTION 'Maximum participant limit (%) reached for this room', v_room.max_teams;
+      END IF;
+    END IF;
 
     IF p_team_id IS NOT NULL THEN
       SELECT * INTO v_team FROM public.room_teams WHERE id = p_team_id AND room_id = p_room_id;

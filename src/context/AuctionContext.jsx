@@ -216,7 +216,9 @@ export const AuctionProvider = ({ children }) => {
         auctionFormat: selectedFormat,
         minIncrement: Number(setupData.rules?.minIncrement) || 0.50,
         customIncrements: setupData.rules?.customIncrements || [0.50, 1.00, 2.00, 5.00, 10.00],
-        minSquadSize: Number(setupData.rules?.minSquadSize) || 4,
+        minSquadSize: setupData.rules?.minSquadSize !== undefined && setupData.rules?.minSquadSize !== null
+          ? Number(setupData.rules.minSquadSize)
+          : 0,
         maxSquadSize: finalMaxSquad,
         maxOverseas: isIplFormat(selectedFormat)
           ? Number(setupData.rules?.maxOverseas ?? (selectedFormat === 'ipl_full' ? 8 : 3))

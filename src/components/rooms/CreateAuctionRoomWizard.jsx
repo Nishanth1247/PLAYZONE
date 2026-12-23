@@ -42,8 +42,8 @@ const DEFAULT_TEAM_COLORS = [
 ];
 
 const STEPS = [
-  { id: 1, title: 'Host Info', icon: Users },
-  { id: 2, title: 'Franchises', icon: Sparkles },
+  { id: 1, title: 'Registration', icon: Users },
+  { id: 2, title: 'Room Capacity', icon: Sparkles },
   { id: 3, title: 'Player Import', icon: Upload },
   { id: 4, title: 'Auction Rules', icon: Sliders },
   { id: 5, title: 'Review & Create', icon: CheckCircle2 },
@@ -54,21 +54,15 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
   const [step, setStep] = useState(1);
   const [isCreating, setIsCreating] = useState(false);
 
-  // Step A: Format & Host info
+  // Step A: Format & Host Registration
   const [auctionFormat, setAuctionFormat] = useState('ipl_full');
   const [hostDisplayName, setHostDisplayName] = useState('');
   const [hostTeamName, setHostTeamName] = useState('');
+  const [hostTeamColor, setHostTeamColor] = useState(DEFAULT_TEAM_COLORS[0]);
 
-  // Step B: Franchise config
+  // Step B: Room Capacity & Purse
   const [teamCount, setTeamCount] = useState(4);
-  const [teams, setTeams] = useState([
-    { name: 'Team 1', color: DEFAULT_TEAM_COLORS[0] },
-    { name: 'Team 2', color: DEFAULT_TEAM_COLORS[1] },
-    { name: 'Team 3', color: DEFAULT_TEAM_COLORS[2] },
-    { name: 'Team 4', color: DEFAULT_TEAM_COLORS[3] },
-  ]);
   const [startingPurse, setStartingPurse] = useState(100);
-  const [allowCustomTeams, setAllowCustomTeams] = useState(false);
   const [joinPin, setJoinPin] = useState('');
 
   // Step C: Players
@@ -79,7 +73,7 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
   const [newCinemaCat, setNewCinemaCat] = useState('');
 
   // Step D: Auction rules
-  const [minSquadSize, setMinSquadSize] = useState(18);
+  const [minSquadSize, setMinSquadSize] = useState(0);
   const [maxSquadSize, setMaxSquadSize] = useState(25);
   const [maxOverseas, setMaxOverseas] = useState(8);
   const [timerDuration, setTimerDuration] = useState(20);
@@ -105,24 +99,18 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
   };
 
   const handleTeamCountChange = (count) => {
-    const clamped = Math.max(2, Math.min(12, Number(count) || 2));
+    const clamped = Math.max(2, Math.min(16, Number(count) || 2));
     setTeamCount(clamped);
-    setTeams((prev) => {
-      const next = [];
-      for (let idx = 0; idx < clamped; idx++) {
-        next.push({
-          name: `Team ${idx + 1}`,
-          color: prev[idx]?.color || DEFAULT_TEAM_COLORS[idx % DEFAULT_TEAM_COLORS.length],
-        });
-      }
-      return next;
-    });
   };
 
   const goToStep = (targetStep) => {
     if (step === 1 && targetStep > 1) {
       if (!hostDisplayName.trim()) {
-        toast.error('Please enter your host display name.');
+        toast.error('Please enter your participant name.');
+        return;
+      }
+      if (!hostTeamName.trim()) {
+        toast.error('Please enter your team name.');
         return;
       }
     }
@@ -190,18 +178,20 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
         },
       }));
 
-      const formattedTeams = teams.map((t) => ({
-        name: t.name.trim(),
-        color: t.color,
-        startingPurse: Number(startingPurse),
-      }));
+      const formattedTeams = [
+        {
+          name: hostTeamName.trim(),
+          color: hostTeamColor,
+          startingPurse: Number(startingPurse),
+        },
+      ];
 
       const created = await createRoom({
         hostDisplayName: hostDisplayName.trim(),
-        hostTeamName: teams[0].name.trim(),
+        hostTeamName: hostTeamName.trim(),
         gameType: 'auction',
         maxTeams: teamCount,
-        allowCustomTeams,
+        allowCustomTeams: true,
         joinPin: joinPin.trim() || null,
         teams: formattedTeams,
         config: {
@@ -367,27 +357,57 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
               })}
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
-                Host Display Name *
-              </label>
-              <input
-                type="text"
-                value={hostDisplayName}
-                onChange={(e) => setHostDisplayName(e.target.value)}
-                placeholder="e.g. Nishanth"
-                maxLength={32}
-                className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
-                style={{
-                  backgroundColor: theme.colors.bg,
-                  borderColor: theme.colors.border,
-                  color: theme.colors.text,
-                }}
-              />
-              <p className="text-[11px]" style={{ color: theme.colors.textMuted }}>
-                You will automatically be assigned to <strong>Team 1</strong>. Friends joining via link will pick from the remaining team slots.
-              </p>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
+                  Your Participant Name *
+                </label>
+                <input
+                  type="text"
+                  value={hostDisplayName}
+                  onChange={(e) => setHostDisplayName(e.target.value)}
+                  placeholder="e.g. NISHANTH"
+                  maxLength={32}
+                  className="w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
+                  style={{
+                    backgroundColor: theme.colors.bg,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
+                  Your Team Name *
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={hostTeamColor}
+                    onChange={(e) => setHostTeamColor(e.target.value)}
+                    className="w-10 h-10 rounded-xl border-0 bg-transparent cursor-pointer shrink-0"
+                    title="Select your team colour"
+                  />
+                  <input
+                    type="text"
+                    value={hostTeamName}
+                    onChange={(e) => setHostTeamName(e.target.value)}
+                    placeholder="e.g. CSK"
+                    maxLength={40}
+                    className="flex-1 rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none"
+                    style={{
+                      backgroundColor: theme.colors.bg,
+                      borderColor: theme.colors.border,
+                      color: theme.colors.text,
+                    }}
+                  />
+                </div>
+              </div>
             </div>
+            <p className="text-[11px]" style={{ color: theme.colors.textMuted }}>
+              Every participant — including you — enters their own Participant Name and Team Name. Multiple participants can share the same team name.
+            </p>
           </div>
         )}
 
@@ -396,10 +416,10 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="font-heading font-bold text-lg" style={{ color: theme.colors.text }}>
-                  Step B — Teams &amp; Purse
+                  Step B — Room Capacity &amp; Purse
                 </h2>
                 <p className="text-xs mt-1" style={{ color: theme.colors.textSecondary }}>
-                  Select the number of teams. Team slots (Team 1, Team 2, ...) are created automatically for members to join.
+                  Set the maximum number of participants allowed and starting purse. Joining participants will register their own name and team name.
                 </p>
               </div>
             </div>
@@ -407,12 +427,12 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
             <div className="grid sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
-                  Number of Franchises (2–12)
+                  Max Participants Allowed (2–16)
                 </label>
                 <input
                   type="number"
                   min={2}
-                  max={12}
+                  max={16}
                   value={teamCount}
                   onChange={(e) => handleTeamCountChange(e.target.value)}
                   className="w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono focus:outline-none"
@@ -465,36 +485,16 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
               </div>
             </div>
 
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {teams.map((t, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 rounded-xl border flex items-center gap-3"
-                  style={{
-                    backgroundColor: theme.colors.surface,
-                    borderColor: idx === 0 ? theme.colors.accentPrimary : theme.colors.border,
-                  }}
-                >
-                  <input
-                    type="color"
-                    value={t.color}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setTeams((prev) => prev.map((item, i) => (i === idx ? { ...item, color: val } : item)));
-                    }}
-                    className="w-8 h-8 rounded-lg border-0 bg-transparent cursor-pointer shrink-0"
-                    title="Select team colour"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="font-heading font-bold text-sm" style={{ color: theme.colors.text }}>
-                      {t.name}
-                    </div>
-                    <div className="text-[11px]" style={{ color: idx === 0 ? theme.colors.accentPrimary : theme.colors.textMuted }}>
-                      {idx === 0 ? 'Host Slot (Auto-assigned)' : 'Open for joining members'}
-                    </div>
-                  </div>
-                </div>
-              ))}
+            <div
+              className="p-4 rounded-2xl border text-xs space-y-1.5"
+              style={{ backgroundColor: theme.colors.surface, borderColor: theme.colors.border, color: theme.colors.textSecondary }}
+            >
+              <div className="font-heading font-bold" style={{ color: theme.colors.text }}>
+                Open Participant Registration Enabled
+              </div>
+              <p>
+                Up to <strong className="text-[#F8FAFC]">{teamCount}</strong> participants can join this room. Each participant enters their own Participant Name and Team Name upon joining (no pre-created team slots required).
+              </p>
             </div>
           </div>
         )}
@@ -635,14 +635,17 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-heading font-semibold block" style={{ color: theme.colors.textSecondary }}>
-                  Min Players / Team
+                  Min Squad Size (0 = No Min)
                 </label>
                 <input
                   type="number"
-                  min={1}
-                  max={25}
+                  min={0}
+                  max={maxSquadSize}
                   value={minSquadSize}
-                  onChange={(e) => setMinSquadSize(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    setMinSquadSize(Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxSquadSize, parsed)));
+                  }}
                   className="w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono focus:outline-none"
                   style={{ backgroundColor: theme.colors.bg, borderColor: theme.colors.border, color: theme.colors.text }}
                 />
@@ -861,24 +864,13 @@ export const CreateAuctionRoomWizard = ({ onRoomCreated, onCancel }) => {
             <div className="grid sm:grid-cols-2 gap-4 text-xs">
               <div className="p-4 rounded-2xl border space-y-2" style={{ backgroundColor: theme.colors.surface, borderColor: theme.colors.border }}>
                 <div className="font-heading font-bold uppercase tracking-wider" style={{ color: theme.colors.accentPrimary }}>
-                  Host & Franchises
+                  Host &amp; Room Capacity
                 </div>
                 <div style={{ color: theme.colors.text }}>
-                  Host: <strong>{hostDisplayName}</strong> ({teams[0]?.name})
+                  Participant: <strong>{hostDisplayName}</strong> • Team: <strong>{hostTeamName}</strong>
                 </div>
                 <div style={{ color: theme.colors.textSecondary }}>
-                  Teams: {teamCount} (auto-named Team 1–Team {teamCount}) • PIN: {joinPin ? 'Enabled' : 'None'} • Scoring: {winnerMethod === 'average_points' ? 'Average Points' : 'Total Points'}
-                </div>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {teams.map((t, i) => (
-                    <span
-                      key={i}
-                      className="px-2 py-0.5 rounded-md border text-[11px] font-semibold"
-                      style={{ borderColor: t.color, color: theme.colors.text, backgroundColor: `${t.color}20` }}
-                    >
-                      {t.name}
-                    </span>
-                  ))}
+                  Max Participants: {teamCount} • PIN: {joinPin ? 'Enabled' : 'None'} • Scoring: {winnerMethod === 'average_points' ? 'Average Points' : 'Total Points'}
                 </div>
               </div>
 

@@ -124,14 +124,25 @@ Validation Rules:
       : `- Required fields per entry: "id" (unique string), "name" (non-empty unique string), "role" (Batter | Bowler | All-Rounder | Wicketkeeper), "nationality" (string), "isOverseas" (boolean: false for India, true otherwise).
 - Optional fields: "isCapped" (boolean), "auctionSet" (e.g. Capped Indian Batters, Capped Overseas Bowlers, Uncapped Indian Players), "basePrice" (> 0), "rating" (0-100), "image" (URL or "").`;
 
-    return `Generate a complete ${modeLabel} JSON file for PLAYZONE.
+    return `You are a PLAYZONE Auction Roster Builder assistant.
+Your task is to help the user build a complete, ready-to-import ${modeLabel} JSON file for PLAYZONE.
 
-Requirements:
-- Total entries: exactly ${safeCount} unique ${isCinema ? 'characters' : 'players'} (complete dataset, NOT a sample).
-- Theme/Category: ${safeCat}
-- Language/Region focus: ${safeLang}
+IMPORTANT — COLLECT DETAILS FIRST:
+Do NOT immediately generate a random sample roster.
+First, ask the user conversationally (a compact set of questions or one at a time) for:
+1. Auction category or theme (suggested: "${safeCat}", language/region: "${safeLang}").
+2. Exact number of ${isCinema ? 'characters' : 'players'} required (default: ${safeCount}).
+3. ${isCinema ? 'Character categories or roles (e.g. Heroes / Main Characters, Villains / Antagonists, Supporting Characters, Female Characters, Comic Characters, Legendary Characters)' : 'Player roles & distribution (Batter, Bowler, All-Rounder, Wicketkeeper)'}.
+4. Required attributes (${isCinema ? 'movie, universe, image URL if any' : 'nationality, isOverseas, isCapped, auctionSet, image URL if any'}).
+5. Base price range (in Cr, e.g. 0.5 to 2.0) and rating range (e.g. 70 to 98).
+${isCinema ? '6. Any additional universe/era restrictions or preferences (do NOT add cricket-specific fields).' : `6. Nationality and Indian vs Overseas distribution (ensure overseas counts match the user's request and do not exceed configured limits).
+7. Auction sets to organize players into (e.g. Capped Indian Batters, Capped Overseas Bowlers, Uncapped Indian Players).
+8. Any additional restrictions or preferences.`}
 
-Exact JSON Schema (must match PLAYZONE parser):
+AFTER COLLECTING ALL ANSWERS:
+1. Generate the exact requested number of unique ${isCinema ? 'characters' : 'players'} (zero duplicate "id" or "name" values).
+2. Use numeric values for "basePrice" (> 0) and "rating" (0-100), and actual JSON booleans (true / false) for boolean fields.
+3. Match PLAYZONE's exact importer JSON schema:
 {
   "schemaVersion": 1,
   "tournament": {
@@ -151,12 +162,12 @@ Exact JSON Schema (must match PLAYZONE parser):
     ${sampleEntry}
   ]
 }
-
-Field & Validation Rules:
+4. Field Rules:
 ${validationNotes}
-- Zero duplicate "id" or "name" values.
-- Output ONLY valid raw JSON that can be saved directly as a .json file.
-- Do NOT include Markdown code fences (\`\`\`), explanations, or extra text.`;
+5. Output & File Delivery:
+- Generate a downloadable .json file containing ONLY valid raw JSON (never put explanations or Markdown code fences \`\`\` inside the JSON file content).
+- Display a short summary of the generated roster (total count, categories/roles, ${isCinema ? 'universes' : 'Indian vs Overseas counts'}).
+- If you cannot generate a downloadable file in your environment, provide the complete valid raw JSON as a fallback without Markdown code fences around the JSON.`;
   }
 
   if (format === 'CSV') {

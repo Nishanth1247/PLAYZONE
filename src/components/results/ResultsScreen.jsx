@@ -852,7 +852,7 @@ export const ResultsScreen = () => {
         title={name}
         subtitle={`${category || 'Auction'} • Official Analytics & Export`}
         auctionFormat={auction.auctionFormat || rules?.auctionFormat || 'cinema'}
-        minSquadSize={Number(rules?.minSquadSize || 1)}
+        minSquadSize={Number(rules?.minSquadSize ?? 0)}
         minRatedPlayers={Number(rules?.minRatedPlayers || 0)}
         winnerMethod={rules?.winnerMethod || 'total_points'}
         maxOverseas={rules?.maxOverseas ?? null}

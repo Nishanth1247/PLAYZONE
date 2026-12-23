@@ -258,6 +258,68 @@ async function run() {
   assert.equal(unsoldRound.rows[0].st.phase, 'live');
   console.log('✓ 8. Unsold Re-Auction Round transition (unsold_ready -> start_unsold_round -> live) passed in PostgreSQL');
 
+  // 9. Participant registration: host-only team, minSquadSize=0, shared team name, max participants cap, and post-start team lock
+  const regRoomRes = await db.query(
+    `SELECT public.create_playzone_room($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS res`,
+    [
+      'NISHANTH',
+      'CSK',
+      'auction',
+      3,
+      true,
+      null,
+      JSON.stringify([{ name: 'CSK', color: '#F59E0B', startingPurse: 100 }]),
+      JSON.stringify({ auctionFormat: 'ipl_full', startingPurse: 100, minSquadSize: 0, maxSquadSize: 25, maxOverseas: 8 }),
+      JSON.stringify([
+        { id: 'r1', name: 'Player One', role: 'Batter', basePrice: 2, rating: 90 },
+        { id: 'r2', name: 'Player Two', role: 'Bowler', basePrice: 2, rating: 88 },
+      ]),
+      'reg-test-ip',
+    ]
+  );
+  const regRoom = regRoomRes.rows[0].res;
+  assert.equal(regRoom.ok, true);
+
+  const regSnap = await db.query(`SELECT public.get_room_snapshot($1, $2) AS snap`, [regRoom.roomCode, regRoom.memberToken]);
+  assert.equal(regSnap.rows[0].snap.config.min_squad_size, 0);
+
+  // Participant 2 joins with the SAME team name 'CSK'
+  const j2 = await db.query(
+    `SELECT public.join_playzone_room($1,$2,$3,NULL,NULL,NULL,$4) AS res`,
+    [regRoom.roomCode, 'AJMAL', 'CSK', 'reg-ip-2']
+  );
+  assert.equal(j2.rows[0].res.ok, true);
+
+  // Participant 3 joins with a new team name 'MI'
+  const j3 = await db.query(
+    `SELECT public.join_playzone_room($1,$2,$3,NULL,NULL,NULL,$4) AS res`,
+    [regRoom.roomCode, 'PRANEETH', 'MI', 'reg-ip-3']
+  );
+  assert.equal(j3.rows[0].res.ok, true);
+
+  // Participant 4 exceeds max participants (3) -> rejected with room_full
+  const j4 = await db.query(
+    `SELECT public.join_playzone_room($1,$2,$3,NULL,NULL,NULL,$4) AS res`,
+    [regRoom.roomCode, 'NAGULAN', 'RCB', 'reg-ip-4']
+  );
+  assert.equal(j4.rows[0].res.ok, false);
+  assert.equal(j4.rows[0].res.code, 'room_full');
+
+  // Approve AJMAL & PRANEETH, mark all ready, start game, then verify team change is blocked after start
+  await db.query(`SELECT public.host_manage_room($1,$2,'approve_member',$3,NULL)`, [regRoom.roomId, regRoom.memberToken, j2.rows[0].res.memberId]);
+  await db.query(`SELECT public.host_manage_room($1,$2,'approve_member',$3,NULL)`, [regRoom.roomId, regRoom.memberToken, j3.rows[0].res.memberId]);
+  await db.query(`SELECT public.update_room_member_state($1,$2,NULL,NULL,true,NULL)`, [regRoom.roomId, regRoom.memberToken]);
+  await db.query(`SELECT public.update_room_member_state($1,$2,NULL,NULL,true,NULL)`, [regRoom.roomId, j2.rows[0].res.memberToken]);
+  await db.query(`SELECT public.update_room_member_state($1,$2,NULL,NULL,true,NULL)`, [regRoom.roomId, j3.rows[0].res.memberToken]);
+  await db.query(`SELECT public.host_manage_room($1,$2,'start_game',NULL,NULL)`, [regRoom.roomId, regRoom.memberToken]);
+
+  const regTeams = await db.query(`SELECT id FROM public.room_teams WHERE room_id = $1 ORDER BY team_index ASC`, [regRoom.roomId]);
+  await assert.rejects(
+    () => db.query(`SELECT public.update_room_member_state($1,$2,NULL,$3,NULL,NULL)`, [regRoom.roomId, j2.rows[0].res.memberToken, regTeams.rows[1].id]),
+    /Cannot change team after game starts/
+  );
+  console.log('✓ 9. Participant registration (host-only team, shared team names, max participants cap, minSquadSize=0, post-start team lock) passed in PostgreSQL');
+
   console.log('\n=== ALL DUAL AUCTION TESTS PASSED! ===');
   await db.close();
 }
